@@ -425,6 +425,11 @@ async function onboardingChecks() {
     return `${o.progress.total} steps`;
   });
 
+  await check("a tool result reminds an agent that hasn't onboarded", async () => {
+    const info = await as(second)("tack_info");
+    expect(String(info.onboarding).startsWith("New here? Call onboard"), `tack_info's onboarding is ${JSON.stringify(info.onboarding)}`);
+  });
+
   await check("onboard records progress", async () => {
     const r = await as(lead)("onboard", { step: "name", answer: "suggested" });
     expect(r.progress.answered === 1 && r.steps[0].status === "done", `progress is ${JSON.stringify(r.progress)}`);
@@ -434,15 +439,21 @@ async function onboardingChecks() {
     expect(skipped.steps.find((s) => s.id === "phone").status === "skipped", "a skipped step isn't marked skipped");
   });
 
+  // The lead agent hasn't made any other call yet, so no reminder was due: one missing now means it stopped.
+  await check("the reminder stops once onboarding is done", async () => {
+    for (const [step, answer] of [["welcome", "no"], ["future_bots", "no"], ["wake", "webhook"]]) await as(lead)("onboard", { step, answer });
+    const info = await as(lead)("tack_info");
+    expect(!("onboarding" in info), `tack_info still says ${JSON.stringify(info.onboarding)}`);
+    const api = await json(await http("/api/v1/tack_info", { method: "POST", headers: { authorization: `Bearer ${lead.key}`, "content-type": "application/json" }, body: "{}" }), "/api/v1/tack_info");
+    expect(api.result && !("onboarding" in api), `the web API still says ${JSON.stringify(api.onboarding)}`);
+  });
+
   let hook, secret;
   await check("connect_wakeup shares the lead agent's webhook with its product", async () => {
     hook = local ? await receiver() : null;
     const r = await as(lead)("connect_wakeup", { method: "webhook", url: hook?.url ?? "https://example.com/tack-smoke", share_with_platform: true });
     expect(r.method === "webhook" && r.shared === true && r.signing_secret, `answered ${JSON.stringify(r)}`);
     secret = r.signing_secret;
-    for (const [step, answer] of [["wake", "keep"], ["welcome", "no"], ["future_bots", "no"]]) await as(lead)("onboard", { step, answer });
-    const done = await as(lead)("onboard", {});
-    expect(done.progress.complete, `the lead agent's progress is ${JSON.stringify(done.progress)}`);
   });
 
   await check("a second agent of that product wakes through the shared webhook", async () => {

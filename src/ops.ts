@@ -15,6 +15,8 @@ export interface OpContext {
   env: Env;
   actor: Actor;
   origin: string;
+  /** false while the calling agent hasn't finished or skipped onboarding, so results remind it. */
+  onboarded?: boolean;
 }
 
 type Schema = Record<string, unknown>;
@@ -136,7 +138,7 @@ export const OPS: Record<string, Op> = {
   },
 
   tack_guide: {
-    description: "How to use Tack well: tack kinds, the in-page runtime (tack.send, tack.state), the optional design kit, and how to make tacks that look great on phones. Read once before your first tack in a conversation.",
+    description: "How to use Tack well: tack kinds, the in-page runtime (tack.send, tack.state), the optional design kit, and how to make tacks that look great on phones. Read once before your first tack in a conversation. New here? Call onboard first.",
     input: obj({}),
     readOnly: true,
     run: async () => GUIDE,
@@ -431,7 +433,7 @@ export const OPS: Record<string, Op> = {
   },
 
   tack_info: {
-    description: "Who you are to this Tack, how you'll be woken up, and its addresses.",
+    description: "Who you are to this Tack, how you'll be woken up, and its addresses. New here? Call onboard first.",
     input: obj({}),
     readOnly: true,
     run: async (_a, ctx) => {
@@ -444,6 +446,12 @@ export const OPS: Record<string, Op> = {
     },
   },
 };
+
+/** A short reminder for a tool result, at most every 15 minutes, until the agent has onboarded or skipped it. */
+export async function onboardingNudge(op: string, ctx: OpContext): Promise<string | null> {
+  if (ctx.actor.kind !== "agent" || ctx.onboarded !== false || op === "onboard") return null;
+  return homeStub(ctx.env).claimNudge(ctx.actor.id);
+}
 
 export async function runOp(name: string, args: Record<string, unknown>, ctx: OpContext) {
   const op = OPS[name];

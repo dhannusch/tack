@@ -40,6 +40,8 @@ Tack doesn't depend on one assistant. Any agent that can do one of these can use
 | **A plain web API** (`POST /api/v1/<tool>`) | Agents that can only make web requests. Every MCP tool is also a web call, described in `/openapi.json`. |
 | **A Cloudflare connector** | Installing and updating Tack, with no command line. |
 
+Once it's connected, your agent walks you through setup with a few plain questions that fit the app it runs in, such as how it should hear about your answers and whether your other bots should join too.
+
 When you answer something on a tack, Tack tells your agent in one of two ways:
 
 - **Webhook.** Tack calls a link that starts your agent, such as a Grok Bot routine's webhook trigger. Calls are signed, so the agent knows they came from your Tack.

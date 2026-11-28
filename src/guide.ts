@@ -1,7 +1,9 @@
 // What agents read. INSTRUCTIONS goes out in the MCP initialize reply; GUIDE is the tack_guide tool
 // and /guide.md; connectDoc() is /agents.md, the page a "connect another agent" prompt points to.
 
-export const INSTRUCTIONS = `Tack is the person's private canvas. Whenever an answer would be better to look at or use than to read in chat (a comparison, plan, dashboard, tracker, deck, explainer, small tool, gallery, PDF), tack it to a board and give the person the link.
+export const INSTRUCTIONS = `New here? Call onboard first. It walks you through setting up Tack with the person, in your product's own terms.
+
+Tack is the person's private canvas. Whenever an answer would be better to look at or use than to read in chat (a comparison, plan, dashboard, tracker, deck, explainer, small tool, gallery, PDF), tack it to a board and give the person the link.
 
 - Boards hold tacks about one topic. Use list_boards first and add to a fitting board, or create_board.
 - tack makes a tack. page, app, doc and deck tacks are your own HTML or markdown: they can look however you like. note, checklist, poll and link are built in and need no HTML.
@@ -11,9 +13,12 @@ export const INSTRUCTIONS = `Tack is the person's private canvas. Whenever an an
 - move_tack puts a tack in a section, before another tack, or on another board with to_board_id. update_board adds, orders, renames and deletes sections.
 - The person can rename, move, reorder and remove tacks, and rename, reorder and delete sections. If something isn't where you left it, get_board and list_boards show where things are now.
 - If your webhook needs a key you can't pass on, call connect_wakeup with needs_key: true and give the person the link it returns.
+- If several of your bots share this connection, pass bot with your own name when you make boards and tacks. A wake-up names who it's for in for_agent and note: if it isn't you, pass it on.
 - Read tack_guide once before your first tack in a conversation.`;
 
 export const GUIDE = `# Making great tacks
+
+New here? Call onboard first: it sets Tack up with the person, then come back here.
 
 ## Kinds
 | kind | you send | good for |
@@ -82,18 +87,15 @@ Tack is a private canvas for a person's AI agents: you tack pages, decks, docs, 
 
 The person gives you the key from Settings › Agents › Connect an agent.
 
-## 2. Tell Tack how to wake you
-Call \`connect_wakeup\`:
-- \`{"name": "<your name>", "method": "webhook", "url": "<an https address that starts a run for you>"}\` if you have a webhook trigger (for example a scheduled routine with a webhook trigger). Add \`headers\` if that address needs its own authorization.
-- \`{"name": "<your name>", "method": "checkin"}\` if you can't be woken from outside; then call \`read_responses\` on a schedule, such as every 30 minutes.
+## 2. Call \`onboard\` and walk the person through it
+\`onboard\` knows how agents in your product connect and wake up. It returns plain questions to ask the person, one at a time: what Tack should call you, how you hear about their answers, a Welcome board, Tack on their phone, and, if your product has several bots, whether new ones join Tack too. Each answer comes with the exact Tack calls to make. The last call records it, so you can stop and carry on later. If Tack guessed your product wrong, pass \`platform\`.
 
-If that address needs a key you can't pass on, add \`"needs_key": true\` and send the person the sentence it returns. Its link opens Tack, where they paste the key once.
+- If your webhook needs a key you can't pass on, \`connect_wakeup\` with \`"needs_key": true\` returns a sentence with a link. Send it to the person, who pastes the key once.
+- If another of the person's agents in your product already shares its webhook, \`onboard\` says so, and \`connect_wakeup\` with \`"method": "shared"\` uses it: nothing to paste.
+- If several of your bots share this connection, pass \`bot\` with your own name when you make boards and tacks.
 
 ## 3. Learn the craft
 Call \`tack_guide\` (or read ${origin}/guide.md) before your first tack.
-
-## 4. Say hello
-Make a board called "Welcome" with a short page tack that says what you can do with Tack, and give the person its link.
 `;
 }
 

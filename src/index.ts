@@ -6,7 +6,8 @@ import { PLATFORMS, sharesWake } from "./platforms";
 import { maskedWakeHeaders, maskedWakeKey, sendTestWake, wakeSettings, wakeUndelivered } from "./wake";
 import { handleMcp } from "./mcp";
 import { handleOAuth } from "./oauth";
-import { OPS, runOp } from "./ops";
+import { OPS, runOp, onboardingNudge } from "./ops";
+import { onboardingProgress } from "./onboarding";
 import { serveContent, contentUrl, contentOrigin } from "./content";
 import { connectDoc, GUIDE, llmsTxt } from "./guide";
 import { KIT_CSS } from "./kit";
@@ -77,20 +78,23 @@ async function route(request: Request, env: Env, ctx: ExecutionContext, url: URL
 
   // Agents
   if (path === "/mcp") {
-    const actor = await agentActor(request, env);
-    if (!actor) return unauthorized(origin);
+    const agent = await agentContext(request, env);
+    if (!agent) return unauthorized(origin);
     await rememberOrigin(env, origin);
-    return handleMcp(request, { env, actor, origin });
+    return handleMcp(request, { env, origin, ...agent });
   }
   const api = path.match(/^\/api\/v1\/([a-z_]+)$/);
   if (api) {
-    const actor = await agentActor(request, env);
-    if (!actor) return unauthorized(origin);
+    const agent = await agentContext(request, env);
+    if (!agent) return unauthorized(origin);
     if (method !== "POST") return json({ error: "Use POST with a JSON body" }, 405, { allow: "POST" });
     if (!OPS[api[1]]) return json({ error: `Unknown operation ${api[1]}. See ${origin}/openapi.json` }, 404);
     const args = await request.json().catch(() => ({})) as Record<string, unknown>;
     await rememberOrigin(env, origin);
-    return json({ result: await runOp(api[1], args, { env, actor, origin }) });
+    const ctx = { env, origin, ...agent };
+    const result = await runOp(api[1], args, ctx);
+    const onboarding = await onboardingNudge(api[1], ctx);
+    return json({ result, ...(onboarding ? { onboarding } : {}) });
   }
 
   // Sign-in
@@ -349,17 +353,19 @@ async function uiApi(request: Request, env: Env, url: URL): Promise<Response> {
 
 // ---- auth --------------------------------------------------------------------
 
-async function agentActor(request: Request, env: Env): Promise<Actor | null> {
+/** The agent a request's key or token belongs to, and whether it has finished onboarding. */
+async function agentContext(request: Request, env: Env): Promise<{ actor: Actor; onboarded: boolean } | null> {
   const m = (request.headers.get("authorization") ?? "").match(/^Bearer\s+(\S+)$/i);
   if (!m) return null;
   const home = homeStub(env);
+  let agent;
   if (safeEqual(m[1], env.TACK_ADMIN_KEY)) {
-    const agent = await home.ensurePrimary();
+    agent = await home.ensurePrimary();
     await home.touchAgent(PRIMARY_AGENT);
-    return { kind: "agent", id: agent.id, name: agent.name };
+  } else {
+    agent = (await home.agentByKey(m[1])) ?? (await home.agentByAccessToken(m[1]));
   }
-  const agent = (await home.agentByKey(m[1])) ?? (await home.agentByAccessToken(m[1]));
-  return agent ? { kind: "agent", id: agent.id, name: agent.name } : null;
+  return agent ? { actor: { kind: "agent", id: agent.id, name: agent.name }, onboarded: onboardingProgress(agent).complete } : null;
 }
 
 const ownerActor = (): Actor => ({ kind: "owner", id: OWNER, name: "You" });

@@ -1,4 +1,4 @@
-import { OPS, runOp, type OpContext } from "./ops";
+import { OPS, runOp, onboardingNudge, type OpContext } from "./ops";
 import { INSTRUCTIONS } from "./guide";
 import { HttpError, homeStub } from "./util";
 import { contentOrigin } from "./content";
@@ -108,10 +108,12 @@ async function dispatch(method: string, params: Record<string, any>, ctx: OpCont
         // which MCP Apps hosts pass to the UI but not to the model, so agents share tacks with share().
         const isObject = !!raw && typeof raw === "object" && !Array.isArray(raw);
         const { preview_url, ...visible } = isObject ? (raw as Record<string, unknown>) : { preview_url: undefined };
-        const result = isObject ? visible : raw;
+        // Until the agent onboards: a field on an object result, or a line after any other.
+        const onboarding = await onboardingNudge(name, ctx);
+        const result = isObject ? { ...visible, ...(onboarding ? { onboarding } : {}) } : raw;
         const text = typeof result === "string" ? result : JSON.stringify(result, null, 2);
         return {
-          content: [{ type: "text", text }],
+          content: [{ type: "text", text }, ...(onboarding && !isObject ? [{ type: "text", text: onboarding }] : [])],
           ...(isObject ? { structuredContent: result } : {}),
           ...(preview_url ? { _meta: { [PREVIEW_META]: preview_url } } : {}),
         };
