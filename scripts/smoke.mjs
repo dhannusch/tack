@@ -4,7 +4,7 @@
 //   TACK_URL=https://tack.example.workers.dev TACK_KEY=... node scripts/smoke.mjs
 //
 // Prints one PASS, FAIL or SKIP line per check and exits 1 if any check fails.
-// It makes one board that expires in an hour, and deletes it at the end even when a check fails.
+// It makes two boards that expire in an hour, and deletes them at the end even when a check fails.
 // When it approves an OAuth client, it removes the agent that made, named "Tack smoke".
 import { createHash, randomBytes } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
@@ -110,7 +110,7 @@ function hiddenInputs(html) {
 
 // ---- the checks ------------------------------------------------------------------
 
-let boardId, tackId, version, previewUrl, shareToken, responseId, cookie, approved;
+let boardId, otherBoardId, tackId, version, previewUrl, shareToken, responseId, cookie, approved;
 
 async function coreChecks() {
   await check("create_board", async () => {
@@ -199,6 +199,25 @@ async function coreChecks() {
     need(responseId, "a reply");
     const view = await json(await http(`/ui/b/${boardId}/t/${tackId}`, { headers: viaShare() }), "shared tack");
     expect(view.responses?.some((r) => r.reply === REPLY), "the reply isn't in the tack's responses");
+  });
+
+  await check("update_board renames a section and keeps its tacks", async () => {
+    await tool("move_tack", { board_id: need(boardId, "a board"), tack_id: need(tackId, "a tack"), section: "Plan" });
+    const board = await tool("update_board", { board_id: boardId, rename_sections: { Plan: "Days" } });
+    expect(board.sections?.includes("Days") && !board.sections.includes("Plan"), `sections are ${JSON.stringify(board.sections)}`);
+    const t = await tool("get_tack", { board_id: boardId, tack_id: tackId });
+    expect(t.section === "Days", `the tack's section is ${JSON.stringify(t.section)}`);
+  });
+
+  await check("move_tack with to_board_id moves it and its share link", async () => {
+    const other = await tool("create_board", { title: "Smoke test 2", description: "Made by scripts/smoke.mjs. Safe to delete.", expires_in_hours: 1 });
+    otherBoardId = other.id;
+    const moved = await tool("move_tack", { board_id: need(boardId, "a board"), tack_id: need(tackId, "a tack"), to_board_id: otherBoardId });
+    expect(moved.board_id === otherBoardId && moved.url?.endsWith(`/b/${otherBoardId}/t/${tackId}`), `returned ${JSON.stringify({ board_id: moved.board_id, url: moved.url })}`);
+    const left = await tool("get_board", { board_id: boardId });
+    expect(!left.tacks.some((t) => t.id === tackId), "the tack is still on the first board");
+    const res = await http(`/ui/b/${otherBoardId}/t/${tackId}`, { headers: viaShare() });
+    expect(res.ok, `its share link answered ${res.status} after the move`);
   });
 }
 
@@ -345,6 +364,7 @@ try {
       expect(Array.isArray(boards) && !boards.some((b) => b.id === boardId), "the board is still listed");
     });
   }
+  if (otherBoardId) await check("delete the second board", async () => { await tool("delete_board", { board_id: otherBoardId }); });
   if (approved) {
     await check("remove the OAuth agent", async () => {
       const { agents } = await json(await http("/ui/agents", { headers: { cookie } }), "/ui/agents");
