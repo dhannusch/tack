@@ -1,0 +1,345 @@
+// Proves a deployed Tack works end to end. Plain Node 22, no dependencies.
+//
+//   node scripts/smoke.mjs <tack-url> <key>
+//   TACK_URL=https://tack.example.workers.dev TACK_KEY=... node scripts/smoke.mjs
+//
+// Prints one PASS, FAIL or SKIP line per check and exits 1 if any check fails.
+// It makes one board that expires in an hour, and deletes it at the end even when a check fails.
+import { createHash, randomBytes } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
+
+const base = (process.argv[2] ?? process.env.TACK_URL ?? "").replace(/\/+$/, "");
+const key = process.argv[3] ?? process.env.TACK_KEY;
+if (!base || !key) {
+  console.error("Usage: node scripts/smoke.mjs <tack-url> <key>, or set TACK_URL and TACK_KEY.");
+  process.exit(2);
+}
+const app = new URL(base);
+
+const REQUIRED_TOOLS = ["tack", "create_board", "read_responses", "reply", "share", "sign_in_link"];
+const PAGE = `<!doctype html><html><head><meta charset="utf-8"><title>Smoke</title></head><body>
+<h1>Hello from the smoke test</h1>
+<button data-tack-send="pick" data-tack-data='{"label":"A"}'>Pick A</button>
+</body></html>`;
+const EDITED = "Edited by the smoke test";
+const REPLY = "Got A. Thanks from the smoke test.";
+
+// ---- running checks ------------------------------------------------------------
+
+class Skip extends Error {}
+let failures = 0;
+
+async function check(name, fn) {
+  try {
+    const note = await fn();
+    console.log(`PASS ${name}${note ? `: ${note}` : ""}`);
+    return true;
+  } catch (e) {
+    if (e instanceof Skip) {
+      console.log(`SKIP ${name}: ${e.message}`);
+      return false;
+    }
+    failures++;
+    console.log(`FAIL ${name}: ${e.cause?.code ? `${e.message} (${e.cause.code})` : e.message}`);
+    return false;
+  }
+}
+
+function expect(ok, message) {
+  if (!ok) throw new Error(message);
+}
+
+function need(value, what) {
+  if (!value) throw new Skip(`needs ${what}`);
+  return value;
+}
+
+// ---- talking to Tack -------------------------------------------------------------
+
+function http(pathOrUrl, { method = "GET", headers = {}, body, redirect = "follow" } = {}) {
+  const url = pathOrUrl.startsWith("http") ? pathOrUrl : `${base}${pathOrUrl}`;
+  return fetch(url, { method, headers, body, redirect, signal: AbortSignal.timeout(20_000) });
+}
+
+let rpcId = 0;
+async function rpc(method, params = {}, token = key) {
+  const res = await http("/mcp", {
+    method: "POST",
+    headers: { authorization: `Bearer ${token}`, "content-type": "application/json", accept: "application/json, text/event-stream" },
+    body: JSON.stringify({ jsonrpc: "2.0", id: ++rpcId, method, params }),
+  });
+  expect(res.status === 200, `${method} answered ${res.status}`);
+  const msg = await res.json();
+  expect(!msg.error, `${method}: ${msg.error?.message}`);
+  return msg.result;
+}
+
+async function tool(name, args = {}, token = key) {
+  const result = await rpc("tools/call", { name, arguments: args }, token);
+  const text = result.content?.find((c) => c.type === "text")?.text ?? "";
+  expect(!result.isError, `${name}: ${text}`);
+  if (result.structuredContent) return result.structuredContent;
+  try {
+    return JSON.parse(text);
+  } catch {
+    return text;
+  }
+}
+
+async function json(res, what) {
+  if (!res.ok) throw new Error(`${what} answered ${res.status}: ${(await res.text()).slice(0, 200)}`);
+  return res.json();
+}
+
+const fileText = (info) => info.contents?.find((f) => f.path === info.entry)?.content;
+const b64url = (buf) => Buffer.from(buf).toString("base64url");
+const cookieFrom = (res) => res.headers.getSetCookie().map((c) => c.split(";")[0]).join("; ");
+
+/** Hidden inputs of an HTML form, such as a CSRF token, so the approve step can send them back. */
+function hiddenInputs(html) {
+  const decode = (s) => s.replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&amp;/g, "&");
+  const out = {};
+  for (const tag of html.match(/<input\b[^>]*>/gi) ?? []) {
+    const attr = (n) => tag.match(new RegExp(`\\b${n}\\s*=\\s*(?:"([^"]*)"|'([^']*)')`, "i"))?.slice(1).find((v) => v !== undefined);
+    if (attr("type")?.toLowerCase() === "hidden" && attr("name")) out[attr("name")] = decode(attr("value") ?? "");
+  }
+  return out;
+}
+
+// ---- the checks ------------------------------------------------------------------
+
+let boardId, tackId, version, previewUrl, shareToken, responseId, cookie;
+
+async function coreChecks() {
+  await check("create_board", async () => {
+    const board = await tool("create_board", { title: "Smoke test", description: "Made by scripts/smoke.mjs. Safe to delete.", expires_in_hours: 1 });
+    expect(board.id, `no board id in ${JSON.stringify(board)}`);
+    boardId = board.id;
+    return boardId;
+  });
+
+  await check("tack a page with a data-tack-send button", async () => {
+    const t = await tool("tack", { board_id: need(boardId, "a board"), kind: "page", title: "Smoke page", content: PAGE, expires_in_hours: 1 });
+    expect(t.id && t.version === 1, `unexpected result ${JSON.stringify(t).slice(0, 200)}`);
+    tackId = t.id;
+    version = t.version;
+    return tackId;
+  });
+
+  await check("get_tack include_files returns the HTML", async () => {
+    const info = await tool("get_tack", { board_id: boardId, tack_id: need(tackId, "a tack"), include_files: true });
+    expect(fileText(info) === PAGE, "the entry file isn't the HTML that was tacked");
+  });
+
+  await check("edit_tack changes one string and bumps the version", async () => {
+    const edited = await tool("edit_tack", { board_id: boardId, tack_id: need(tackId, "a tack"), edits: [{ find: "Hello from the smoke test", replace: EDITED }] });
+    expect(edited.version === version + 1, `version went from ${version} to ${edited.version}`);
+    const info = await tool("get_tack", { board_id: boardId, tack_id: tackId, include_files: true });
+    expect(fileText(info)?.includes(EDITED), "get_tack doesn't show the edit");
+    version = edited.version;
+    previewUrl = info.preview_url ?? edited.preview_url;
+    return `version ${version}`;
+  });
+
+  await check("set_state and get_state round-trip", async () => {
+    const state = { smoke: { n: 1, tags: ["a", "b"], ok: true } };
+    await tool("set_state", { board_id: boardId, tack_id: need(tackId, "a tack"), state });
+    const got = await tool("get_state", { board_id: boardId, tack_id: tackId });
+    expect(isDeepStrictEqual(got.smoke, state.smoke), `get_state returned ${JSON.stringify(got)}`);
+  });
+
+  await check("preview_url is sandboxed", async () => {
+    if (!previewUrl) throw new Skip(tackId ? "tool results have no preview_url" : "needs a tack");
+    const res = await http(previewUrl);
+    expect(res.status === 200, `answered ${res.status}`);
+    const csp = res.headers.get("content-security-policy") ?? "";
+    expect(csp.startsWith("sandbox"), `content-security-policy is "${csp}"`);
+    expect((await res.text()).includes(EDITED), "doesn't serve the edited version");
+    return `content on separate origin: ${new URL(previewUrl).host !== app.host ? "yes" : "no"}`;
+  });
+
+  await check("share with respond access opens", async () => {
+    const share = await tool("share", { board_id: need(boardId, "a board"), tack_id: need(tackId, "a tack"), access: "respond", expires_in_hours: 1, label: "Smoke test" });
+    const m = String(share.url).match(/\/s\/([A-Za-z0-9_-]{16,})$/);
+    expect(m, `share url is ${share.url}`);
+    const res = await http(share.url);
+    expect(res.status === 200, `share page answered ${res.status}`);
+    expect((res.headers.get("content-type") ?? "").startsWith("text/html"), `share page is ${res.headers.get("content-type")}`);
+    shareToken = m[1];
+  });
+
+  const viaShare = () => ({ "x-tack-share": need(shareToken, "a share link"), origin: app.origin });
+
+  await check("respond through the share link", async () => {
+    const res = await http(`/ui/b/${boardId}/t/${tackId}/respond`, {
+      method: "POST",
+      headers: { ...viaShare(), "content-type": "application/json" },
+      body: JSON.stringify({ type: "pick", data: { label: "A" } }),
+    });
+    const r = await json(res, "respond");
+    expect(r.type === "pick" && r.data?.label === "A", `stored ${JSON.stringify(r)}`);
+  });
+
+  await check("read_responses returns it", async () => {
+    need(shareToken, "a share link");
+    const list = await tool("read_responses", { board_id: boardId, tack_id: tackId });
+    const r = Array.isArray(list) && list.find((x) => x.type === "pick" && x.data?.label === "A");
+    expect(r, `read_responses returned ${JSON.stringify(list).slice(0, 200)}`);
+    responseId = r.id;
+  });
+
+  await check("reply", async () => {
+    const r = await tool("reply", { board_id: boardId, response_id: need(responseId, "a response"), text: REPLY });
+    expect(r.reply === REPLY, `reply stored as ${JSON.stringify(r.reply)}`);
+  });
+
+  await check("reply shows on the shared tack", async () => {
+    need(responseId, "a reply");
+    const view = await json(await http(`/ui/b/${boardId}/t/${tackId}`, { headers: viaShare() }), "shared tack");
+    expect(view.responses?.some((r) => r.reply === REPLY), "the reply isn't in the tack's responses");
+  });
+}
+
+async function oauthChecks() {
+  let as, resource, clientId, location, tokens;
+  const redirectUri = "http://127.0.0.1:9/cb";
+  const verifier = b64url(randomBytes(32));
+  const state = b64url(randomBytes(16));
+  const params = () => ({
+    response_type: "code",
+    client_id: clientId,
+    redirect_uri: redirectUri,
+    code_challenge: b64url(createHash("sha256").update(verifier).digest()),
+    code_challenge_method: "S256",
+    state,
+    resource,
+  });
+
+  const found = await check("oauth discovery", async () => {
+    const res = await http("/.well-known/oauth-authorization-server");
+    if (res.status === 404) throw new Skip("this Tack has no OAuth server (404)");
+    as = await json(res, "authorization server metadata");
+    for (const k of ["authorization_endpoint", "token_endpoint", "registration_endpoint"]) expect(as[k], `metadata has no ${k}`);
+    expect(as.code_challenge_methods_supported?.includes("S256"), "metadata doesn't list S256 in code_challenge_methods_supported");
+    let pr = null;
+    for (const path of ["/.well-known/oauth-protected-resource/mcp", "/.well-known/oauth-protected-resource"]) {
+      const r = await http(path);
+      if (r.ok) {
+        pr = await r.json();
+        break;
+      }
+    }
+    expect(pr?.authorization_servers?.length, "no protected resource metadata with authorization_servers");
+    resource = pr.resource ?? `${base}/mcp`;
+  });
+  if (!found) return;
+
+  await check("oauth register a client", async () => {
+    const res = await http(as.registration_endpoint, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ client_name: "Tack smoke", redirect_uris: [redirectUri], token_endpoint_auth_method: "none" }),
+    });
+    const client = await json(res, "register");
+    expect(client.client_id, `no client_id in ${JSON.stringify(client)}`);
+    clientId = client.client_id;
+  });
+
+  await check("owner signs in with a sign_in_link", async () => {
+    const link = await tool("sign_in_link");
+    const res = await http(link.url, { redirect: "manual" });
+    expect(res.status >= 300 && res.status < 400, `sign-in answered ${res.status}`);
+    cookie = cookieFrom(res);
+    expect(cookie, "sign-in set no cookie");
+  });
+
+  let form = {};
+  await check("oauth authorize page", async () => {
+    const q = new URLSearchParams(params());
+    need(clientId && cookie, "a client and an owner session");
+    const res = await http(`${as.authorization_endpoint}?${q}`, { headers: { cookie } });
+    expect(res.status === 200, `answered ${res.status}`);
+    form = hiddenInputs(await res.text());
+  });
+
+  await check("oauth approve redirects with a code", async () => {
+    need(clientId && cookie, "a client and an owner session");
+    const body = new URLSearchParams({ ...form, ...params(), decision: "approve", approve: "1" });
+    const res = await http(as.authorization_endpoint, { method: "POST", headers: { cookie, origin: app.origin }, body, redirect: "manual" });
+    if (res.status < 300 || res.status >= 400) throw new Error(`approve answered ${res.status}: ${(await res.text()).slice(0, 200)}`);
+    location = new URL(res.headers.get("location") ?? "", as.authorization_endpoint);
+    expect(`${location.origin}${location.pathname}` === redirectUri, `redirected to ${location}`);
+    expect(!location.searchParams.get("error"), `error=${location.searchParams.get("error")}`);
+    expect(location.searchParams.get("state") === state, "state didn't round-trip");
+    expect(location.searchParams.get("code"), "no code");
+  });
+
+  const token = (fields) => http(as.token_endpoint, { method: "POST", body: new URLSearchParams({ client_id: clientId, resource, ...fields }) });
+
+  await check("oauth token exchange", async () => {
+    const code = need(location?.searchParams.get("code"), "a code");
+    tokens = await json(await token({ grant_type: "authorization_code", code, redirect_uri: redirectUri, code_verifier: verifier }), "token");
+    expect(tokens.access_token && tokens.refresh_token, "no access_token or refresh_token");
+    expect(String(tokens.token_type).toLowerCase() === "bearer", `token_type is ${tokens.token_type}`);
+  });
+
+  await check("tools/list with the access token", async () => {
+    const { tools } = await rpc("tools/list", {}, need(tokens?.access_token, "an access token"));
+    expect(tools.some((t) => t.name === "tack"), "the tack tool is missing");
+  });
+
+  await check("oauth refresh rotates the refresh token", async () => {
+    const old = need(tokens?.refresh_token, "a refresh token");
+    const fresh = await json(await token({ grant_type: "refresh_token", refresh_token: old }), "refresh");
+    expect(fresh.access_token && fresh.refresh_token && fresh.refresh_token !== old, "refresh didn't return a new refresh token");
+    await rpc("tools/list", {}, fresh.access_token);
+    const reuse = await token({ grant_type: "refresh_token", refresh_token: old });
+    const err = await reuse.json().catch(() => ({}));
+    expect(!reuse.ok && err.error === "invalid_grant", `reusing the old refresh token answered ${reuse.status} ${JSON.stringify(err)}`);
+  });
+}
+
+// ---- run ---------------------------------------------------------------------------
+
+console.log(`Smoke testing ${base}`);
+try {
+  const up = await check("health", async () => {
+    const body = await json(await http("/health"), "/health");
+    expect(body.ok === true, `body is ${JSON.stringify(body)}`);
+    return body.version && `version ${body.version}`;
+  });
+  const connected = up && (await check("mcp initialize", async () => {
+    const init = await rpc("initialize", { protocolVersion: "2025-11-25", capabilities: {}, clientInfo: { name: "tack-smoke", version: "1" } });
+    expect(init.protocolVersion && init.capabilities?.tools, `initialize returned ${JSON.stringify(init).slice(0, 200)}`);
+    const note = await http("/mcp", {
+      method: "POST",
+      headers: { authorization: `Bearer ${key}`, "content-type": "application/json", accept: "application/json, text/event-stream" },
+      body: JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized" }),
+    });
+    expect(note.status === 202, `notifications/initialized answered ${note.status}`);
+    return `protocol ${init.protocolVersion}`;
+  }));
+  if (connected) {
+    await check("mcp tools/list", async () => {
+      const names = (await rpc("tools/list")).tools.map((t) => t.name);
+      const missing = REQUIRED_TOOLS.filter((n) => !names.includes(n));
+      expect(!missing.length, `missing ${missing.join(", ")}`);
+      return `${names.length} tools`;
+    });
+    await coreChecks();
+    await oauthChecks();
+  } else {
+    console.log("Stopped: Tack didn't answer, so the other checks can't run.");
+  }
+} finally {
+  if (boardId) {
+    await check("delete_board", async () => {
+      await tool("delete_board", { board_id: boardId });
+      const boards = await tool("list_boards");
+      expect(Array.isArray(boards) && !boards.some((b) => b.id === boardId), "the board is still listed");
+    });
+  }
+  if (cookie) await http("/auth/sign-out", { method: "POST", headers: { cookie, origin: app.origin }, redirect: "manual" }).catch(() => {});
+}
+console.log(failures ? `${failures} check${failures === 1 ? "" : "s"} failed` : "All checks passed");
+process.exit(failures ? 1 : 0);

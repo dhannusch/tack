@@ -9,7 +9,9 @@
     "dev": "wrangler dev",
     "build": "node scripts/build.mjs",
     "typecheck": "tsc --noEmit",
-    "install:cloudflare": "node scripts/install-node.mjs"
+    "install:cloudflare": "node scripts/install-node.mjs",
+    "test": "node scripts/test-install.mjs",
+    "smoke": "node scripts/smoke.mjs"
   },
   "dependencies": {
     "marked": "18.3.0"
