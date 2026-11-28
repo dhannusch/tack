@@ -1,5 +1,5 @@
 import { DurableObject } from "cloudflare:workers";
-import { type Env, now, randomId, randomToken, sha256Hex, hours } from "./util";
+import { type Env, now, randomId, randomToken, sha256Hex, hours, safeEqual } from "./util";
 
 // One Home object per owner. It holds everything that is not inside a single board:
 // the board index, agents, share links, sign-in links and sessions.
@@ -32,6 +32,41 @@ export interface Agent {
   last_seen_at: number | null;
 }
 
+export interface OAuthClient {
+  client_id: string;
+  name: string;
+  redirect_uris: string[];
+  source: "registered" | "metadata_url";
+  secret_hash: string | null;
+}
+
+export interface TokenSet {
+  access_token: string;
+  refresh_token: string;
+  expires_in: number; // seconds
+}
+
+interface OAuthCodeRow {
+  client_id: string;
+  redirect_uri: string;
+  code_challenge: string;
+  agent_id: string;
+  expires_at: number;
+  used_at: number | null;
+}
+
+interface OAuthTokenRow {
+  agent_id: string;
+  client_id: string;
+  expires_at: number;
+  revoked_at: number | null;
+}
+
+const ACCESS_TTL = hours(1);
+const REFRESH_TTL = hours(24 * 90);
+const CODE_TTL = 60_000;
+const MAX_CLIENTS = 100;
+
 export interface Share {
   id: string;
   board_id: string;
@@ -61,7 +96,23 @@ CREATE TABLE IF NOT EXISTS shares (
 CREATE TABLE IF NOT EXISTS signin_links (token_hash TEXT PRIMARY KEY, expires_at INTEGER NOT NULL, used_at INTEGER);
 CREATE TABLE IF NOT EXISTS sessions (id_hash TEXT PRIMARY KEY, created_at INTEGER NOT NULL, expires_at INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS oauth_clients (
+  client_id TEXT PRIMARY KEY, secret_hash TEXT, name TEXT NOT NULL, redirect_uris TEXT NOT NULL,
+  source TEXT NOT NULL, created_at INTEGER NOT NULL, approved_at INTEGER);
+CREATE TABLE IF NOT EXISTS oauth_codes (
+  code_hash TEXT PRIMARY KEY, client_id TEXT NOT NULL, redirect_uri TEXT NOT NULL, code_challenge TEXT NOT NULL,
+  resource TEXT, agent_id TEXT NOT NULL, expires_at INTEGER NOT NULL, used_at INTEGER);
+CREATE TABLE IF NOT EXISTS oauth_tokens (
+  token_hash TEXT PRIMARY KEY, kind TEXT NOT NULL, agent_id TEXT NOT NULL, client_id TEXT NOT NULL,
+  expires_at INTEGER NOT NULL, revoked_at INTEGER);
+CREATE INDEX IF NOT EXISTS oauth_tokens_agent ON oauth_tokens (agent_id);
 `;
+
+async function newTokenPair() {
+  const access = `tack_at_${randomToken(32)}`;
+  const refresh = `tack_rt_${randomToken(32)}`;
+  return { access, refresh, accessHash: await sha256Hex(access), refreshHash: await sha256Hex(refresh) };
+}
 
 export const PRIMARY_AGENT = "primary";
 
@@ -72,6 +123,8 @@ export class Home extends DurableObject<Env> {
     super(ctx, env);
     this.sql = ctx.storage.sql;
     this.sql.exec(SCHEMA);
+    const agentColumns = this.sql.exec("PRAGMA table_info(agents)").toArray().map((c) => c.name);
+    if (!agentColumns.includes("oauth_client_id")) this.sql.exec("ALTER TABLE agents ADD COLUMN oauth_client_id TEXT");
   }
 
   private one<T>(query: string, ...args: unknown[]): T | null {
@@ -176,6 +229,120 @@ export class Home extends DurableObject<Env> {
   deleteAgent(id: string) {
     if (id === PRIMARY_AGENT) throw new Error("The installing agent can't be removed. Rotate TACK_ADMIN_KEY instead.");
     this.sql.exec("DELETE FROM agents WHERE id = ?", id);
+    this.sql.exec("DELETE FROM oauth_codes WHERE agent_id = ?", id);
+    this.revokeAgentTokens(id);
+  }
+
+  // ---- OAuth -------------------------------------------------------------------
+  // Hashes are computed before any query, so each method's reads and writes run with no await between them.
+
+  /** Returns null when the client cap is reached. */
+  async registerClient(name: string, redirectUris: string[], withSecret: boolean) {
+    const clientId = randomToken(18);
+    const secret = withSecret ? randomToken(32) : null;
+    const secretHash = secret ? await sha256Hex(secret) : null;
+    const createdAt = now();
+    this.sql.exec("DELETE FROM oauth_clients WHERE approved_at IS NULL AND created_at < ?", createdAt - hours(24 * 7));
+    if (this.one<{ n: number }>("SELECT COUNT(*) AS n FROM oauth_clients")!.n >= MAX_CLIENTS) return null;
+    this.sql.exec(
+      "INSERT INTO oauth_clients (client_id, secret_hash, name, redirect_uris, source, created_at) VALUES (?, ?, ?, ?, 'registered', ?)",
+      clientId, secretHash, name, JSON.stringify(redirectUris), createdAt,
+    );
+    return { client_id: clientId, client_secret: secret, created_at: createdAt };
+  }
+
+  getClient(clientId: string): OAuthClient | null {
+    const row = this.one<Omit<OAuthClient, "redirect_uris"> & { redirect_uris: string }>(
+      "SELECT client_id, name, redirect_uris, source, secret_hash FROM oauth_clients WHERE client_id = ?",
+      clientId,
+    );
+    return row && { ...row, redirect_uris: JSON.parse(row.redirect_uris) };
+  }
+
+  /** The owner approved this client: record it, give it an agent, and issue a one-time code. */
+  async authorizeClient(client: OAuthClient, request: { redirect_uri: string; code_challenge: string; resource: string | null }): Promise<string> {
+    const code = randomToken(32);
+    const codeHash = await sha256Hex(code);
+    const t = now();
+    this.sql.exec(
+      `INSERT INTO oauth_clients (client_id, secret_hash, name, redirect_uris, source, created_at, approved_at) VALUES (?, NULL, ?, ?, ?, ?, ?)
+       ON CONFLICT(client_id) DO UPDATE SET name = excluded.name, redirect_uris = excluded.redirect_uris,
+         approved_at = COALESCE(oauth_clients.approved_at, excluded.approved_at)`,
+      client.client_id, client.name, JSON.stringify(client.redirect_uris), client.source, t, t,
+    );
+    let agentId = this.one<{ id: string }>("SELECT id FROM agents WHERE oauth_client_id = ?", client.client_id)?.id;
+    if (!agentId) {
+      agentId = randomId(8);
+      this.sql.exec(
+        "INSERT INTO agents (id, name, key_hash, connects_via, wake_method, created_at, oauth_client_id) VALUES (?, ?, NULL, 'mcp', 'checkin', ?, ?)",
+        agentId, client.name.slice(0, 60) || "Agent", t, client.client_id,
+      );
+    }
+    this.sql.exec("DELETE FROM oauth_codes WHERE expires_at < ?", t - hours(1));
+    this.sql.exec(
+      "INSERT INTO oauth_codes (code_hash, client_id, redirect_uri, code_challenge, resource, agent_id, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+      codeHash, client.client_id, request.redirect_uri, request.code_challenge, request.resource, agentId, t + CODE_TTL,
+    );
+    return code;
+  }
+
+  /** Spends a code. A second use revokes every token of that agent. */
+  async exchangeCode(code: string, check: { client_id: string; redirect_uri: string; code_challenge: string }): Promise<TokenSet | null> {
+    const codeHash = await sha256Hex(code);
+    const pair = await newTokenPair();
+    const row = this.one<OAuthCodeRow>("SELECT * FROM oauth_codes WHERE code_hash = ?", codeHash);
+    if (!row) return null;
+    if (row.used_at) {
+      this.revokeAgentTokens(row.agent_id);
+      return null;
+    }
+    this.sql.exec("UPDATE oauth_codes SET used_at = ? WHERE code_hash = ?", now(), codeHash);
+    const valid = row.expires_at > now() && row.client_id === check.client_id && row.redirect_uri === check.redirect_uri
+      && safeEqual(row.code_challenge, check.code_challenge) && !!this.getAgent(row.agent_id);
+    return valid ? this.storeTokens(pair, row.agent_id, row.client_id) : null;
+  }
+
+  /**
+   * Rotates a refresh token. Reusing a rotated token revokes every token of that agent.
+   * With no clientId, only a client without a secret may refresh.
+   */
+  async refreshTokens(refreshToken: string, clientId: string | null): Promise<TokenSet | null> {
+    const tokenHash = await sha256Hex(refreshToken);
+    const pair = await newTokenPair();
+    const row = this.one<OAuthTokenRow>("SELECT * FROM oauth_tokens WHERE token_hash = ? AND kind = 'refresh'", tokenHash);
+    if (!row) return null;
+    if (row.revoked_at) {
+      this.revokeAgentTokens(row.agent_id);
+      return null;
+    }
+    const clientOk = clientId ? row.client_id === clientId : !this.getClient(row.client_id)?.secret_hash;
+    if (row.expires_at <= now() || !clientOk) return null;
+    this.sql.exec("UPDATE oauth_tokens SET revoked_at = ? WHERE token_hash = ?", now(), tokenHash);
+    return this.storeTokens(pair, row.agent_id, row.client_id);
+  }
+
+  async agentByAccessToken(token: string): Promise<Agent | null> {
+    const row = this.one<{ agent_id: string }>(
+      "SELECT agent_id FROM oauth_tokens WHERE token_hash = ? AND kind = 'access' AND revoked_at IS NULL AND expires_at > ?",
+      await sha256Hex(token), now(),
+    );
+    const agent = row && this.getAgent(row.agent_id);
+    if (agent) this.touchAgent(agent.id);
+    return agent;
+  }
+
+  private storeTokens(pair: Awaited<ReturnType<typeof newTokenPair>>, agentId: string, clientId: string): TokenSet {
+    const t = now();
+    this.sql.exec("DELETE FROM oauth_tokens WHERE expires_at < ?", t);
+    this.sql.exec(
+      "INSERT INTO oauth_tokens (token_hash, kind, agent_id, client_id, expires_at) VALUES (?, 'access', ?, ?, ?), (?, 'refresh', ?, ?, ?)",
+      pair.accessHash, agentId, clientId, t + ACCESS_TTL, pair.refreshHash, agentId, clientId, t + REFRESH_TTL,
+    );
+    return { access_token: pair.access, refresh_token: pair.refresh, expires_in: ACCESS_TTL / 1000 };
+  }
+
+  private revokeAgentTokens(agentId: string) {
+    this.sql.exec("UPDATE oauth_tokens SET revoked_at = ? WHERE agent_id = ? AND revoked_at IS NULL", now(), agentId);
   }
 
   // ---- shares ----------------------------------------------------------------

@@ -3,6 +3,7 @@ import { type Env, HttpError, json, homeStub, boardStub, safeEqual, expiryFrom, 
 import { type Actor } from "./board";
 import { PRIMARY_AGENT } from "./home";
 import { handleMcp } from "./mcp";
+import { handleOAuth } from "./oauth";
 import { OPS, runOp } from "./ops";
 import { serveContent, contentUrl, contentOrigin } from "./content";
 import { connectDoc, GUIDE, llmsTxt } from "./guide";
@@ -57,6 +58,10 @@ async function route(request: Request, env: Env, ctx: ExecutionContext, url: URL
   if (path === "/kit.css") return text(KIT_CSS, "text/css", { "access-control-allow-origin": "*", "cache-control": "public, max-age=300" });
   if (path === "/openapi.json") return json(openapi(origin), 200, { "access-control-allow-origin": "*" });
   if (path === "/.well-known/poppy.json") return json(poppy(origin), 200, { "access-control-allow-origin": "*" });
+
+  if (path.startsWith("/.well-known/oauth-") || path.startsWith("/oauth/")) {
+    return handleOAuth(request, env, url, { owner: () => isOwner(request, env, url), sameOrigin: sameOrigin(request) });
+  }
 
   // Agents
   if (path === "/mcp") {
@@ -252,7 +257,7 @@ async function agentActor(request: Request, env: Env): Promise<Actor | null> {
     await home.touchAgent(PRIMARY_AGENT);
     return { kind: "agent", id: agent.id, name: agent.name };
   }
-  const agent = await home.agentByKey(m[1]);
+  const agent = (await home.agentByKey(m[1])) ?? (await home.agentByAccessToken(m[1]));
   return agent ? { kind: "agent", id: agent.id, name: agent.name } : null;
 }
 
@@ -305,7 +310,9 @@ function text(body: string, type: string, headers: Record<string, string> = {}) 
 }
 
 function unauthorized(origin: string) {
-  return json({ error: `Missing or wrong key. Send Authorization: Bearer <key>. Setup: ${origin}/agents.md` }, 401, { "www-authenticate": 'Bearer realm="tack"' });
+  return json({ error: `Missing or wrong key. Send Authorization: Bearer <key>. Setup: ${origin}/agents.md` }, 401, {
+    "www-authenticate": `Bearer realm="tack", resource_metadata="${origin}/.well-known/oauth-protected-resource"`,
+  });
 }
 
 function errorResponse(e: unknown, request: Request): Response {
