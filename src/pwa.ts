@@ -18,6 +18,10 @@ const MANIFEST = {
   start_url: "/",
   scope: "/",
   display: "standalone",
+  // Android and desktop Chrome open Tack links in the installed app's window instead of a new one.
+  // Other browsers ignore these.
+  launch_handler: { client_mode: ["navigate-existing", "auto"] },
+  capture_links: "existing-client-navigate",
   background_color: "#0d0d0d",
   theme_color: "#0d0d0d",
   icons: [
