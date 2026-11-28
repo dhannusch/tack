@@ -26,14 +26,14 @@ Use this if you have a Cloudflare connector with a tool that runs JavaScript aga
    const result = await installTack({
      accountId: "<account id>",
      request,
-     releaseBase: "https://github.com/<owner>/tack/releases/latest/download",
+     releaseBase: "https://github.com/dhannusch/tack/releases/latest/download",
    });
    return result;
    ```
 
    `request` must send `body` as JSON when it is a plain object, and as multipart form data when it is a `FormData`. It returns the Cloudflare API's JSON envelope (`{ success, result, errors }`).
 
-   The release base is `https://github.com/<owner>/tack/releases/latest/download`. Each release has `tack.js`, `tack-content.js`, `manifest.json` and `install.cjs`.
+   The release base is `https://github.com/dhannusch/tack/releases/latest/download`. Each release has `tack.js`, `tack-content.js`, `manifest.json` and `install.cjs`.
 
    If code inside `execute` can't download files, fetch `tack.js` and `tack-content.js` from the release yourself and pass them as `appJs` and `contentJs`.
 

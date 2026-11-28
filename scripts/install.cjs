@@ -9,7 +9,7 @@
  *     accountId,                        // the Cloudflare account to install into
  *     request,                          // (method, path, body?) => parsed Cloudflare API JSON
  *     appJs, contentJs,                 // bundle sources; fetched from releaseBase if left out
- *     releaseBase,                      // e.g. "https://github.com/<owner>/tack/releases/latest/download"
+ *     releaseBase,                      // e.g. "https://github.com/dhannusch/tack/releases/latest/download"
  *     waitSeconds,                      // how long a fresh install waits for Tack to answer (default 90)
  *   });
  *

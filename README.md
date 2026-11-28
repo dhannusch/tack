@@ -10,7 +10,7 @@ Tack runs on your own Cloudflare account, costs nothing on the free plan, and wo
 
 Ask your agent:
 
-> Install Tack for me from github.com/&lt;owner&gt;/tack. Follow its AGENTS.md.
+> Install Tack for me from github.com/dhannusch/tack. Follow its AGENTS.md.
 
 Agents with a Cloudflare connector can install it in one call, with no command line. Anyone with a shell can run `node scripts/install-node.mjs`. See [AGENTS.md](AGENTS.md).
 
