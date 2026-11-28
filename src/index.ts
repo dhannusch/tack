@@ -206,6 +206,7 @@ async function uiApi(request: Request, env: Env, url: URL): Promise<Response> {
 
   if (action === "/live") {
     if (request.headers.get("upgrade") !== "websocket") return json({ error: "Expected a WebSocket" }, 426);
+    if (!sameOrigin(request)) return json({ error: "Bad origin" }, 403);
     const headers = new Headers(request.headers);
     headers.set("x-tack-viewer", actor.name);
     if (onlyTack) headers.set("x-tack-only-tack", onlyTack);
