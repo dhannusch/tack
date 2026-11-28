@@ -1,7 +1,6 @@
 import { OPS, runOp, type OpContext } from "./ops";
 import { INSTRUCTIONS } from "./guide";
 import { HttpError, homeStub } from "./util";
-import { DEFAULT_AGENT_NAME } from "./home";
 import { contentOrigin } from "./content";
 import { CARD_HTML, CARD_URI, PREVIEW_META, cardResource } from "./card";
 import { VERSION } from "./version";
@@ -25,7 +24,7 @@ interface RpcMessage {
 }
 
 const TITLES: Record<string, string> = {
-  tack_guide: "Read the Tack guide", list_boards: "List boards", create_board: "Make a board", get_board: "Read a board",
+  onboard: "Set up Tack with the person", tack_guide: "Read the Tack guide", list_boards: "List boards", create_board: "Make a board", get_board: "Read a board",
   update_board: "Change a board", delete_board: "Delete a board", tack: "Tack something to a board", update_tack: "Change a tack",
   edit_tack: "Edit a tack's file", get_tack: "Read a tack", move_tack: "Move a tack", remove_tack: "Archive or delete a tack",
   set_status: "Show what you're doing", read_responses: "Read responses", reply: "Reply to a response", get_state: "Read a tack's state",
@@ -76,9 +75,7 @@ async function dispatch(method: string, params: Record<string, any>, ctx: OpCont
     case "initialize": {
       const requested = String(params.protocolVersion ?? "");
       const client = String(params.clientInfo?.title || params.clientInfo?.name || "").trim().slice(0, 60);
-      if (client && ctx.actor.kind === "agent" && ctx.actor.name === DEFAULT_AGENT_NAME) {
-        await homeStub(ctx.env).updateAgent(ctx.actor.id, { name: client }).catch(() => {});
-      }
+      if (client && ctx.actor.kind === "agent") await homeStub(ctx.env).noteClient(ctx.actor.id, client).catch(() => {});
       return {
         protocolVersion: SUPPORTED.includes(requested) ? requested : SUPPORTED[0],
         capabilities: { tools: { listChanged: false }, resources: {}, extensions: { "io.modelcontextprotocol/ui": {} } },

@@ -28,6 +28,8 @@ export interface Platform {
   /** Connecting Tack in the product's own terms. {mcp} and {api} become this Tack's addresses. */
   setup: string[];
   wake: { webhook: Ability; checkin: Ability };
+  /** The webhook needs a key only the person can copy, so the agent sends needs_key and they paste it. */
+  webhook_needs_key?: true;
   /** null: unknown. Both true means one bot can leave a rule that every new bot follows. */
   has_shared_memory: boolean | null;
   has_multiple_bots: boolean | null;
@@ -53,6 +55,7 @@ export const PLATFORMS: Record<PlatformId, Platform> = {
       webhook: confirmed("Make a routine with a Webhook trigger (ask yourself to add one). Its instruction: \"Tack sent this. Follow what it says: call read_responses with the board_id it names and act on what the person sent.\" Open the routine on desktop: its Webhook section shows POST to and a key. Call connect_wakeup with method webhook, url set to the POST to address, and needs_key: true, then send the person the link it returns so they paste the key."),
       checkin: reported("Make a routine with a schedule trigger, such as every 30 minutes, whose instruction is to call read_responses and act on what the person sent. Schedules must be at least five minutes apart."),
     },
+    webhook_needs_key: true,
     // The owner reports that Bots share memory and can message each other. The docs confirm several Bots
     // and a shared skill library, but say nothing about shared memory.
     has_shared_memory: true,

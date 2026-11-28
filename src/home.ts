@@ -1,5 +1,7 @@
 import { DurableObject } from "cloudflare:workers";
 import { type Env, now, randomId, randomToken, sha256Hex, hours, safeEqual } from "./util";
+import { type PlatformId, detectPlatform, sharesWake } from "./platforms";
+import { type StepId, readOnboarding, onboardingProgress, nudgeText } from "./onboarding";
 
 // One Home object per owner. It holds everything that is not inside a single board:
 // the board index, agents, share links, sign-in links and sessions.
@@ -31,6 +33,10 @@ export interface Agent {
   wake_headers_json: string | null; // extra headers the receiving service needs, e.g. its own bearer token
   wake_secret: string | null; // signs each wake-up: Tack's own, shared with the agent, or the key the owner pasted
   wake_owner_key: 0 | 1; // 1 when wake_secret is the owner's key, which also goes out as Authorization: Bearer
+  wake_shared: 0 | 1; // 1 when this webhook also wakes the other agents of its platform that have none of their own
+  platform: PlatformId | null; // the product it runs in, from onboard or its MCP client's name
+  client_name: string | null; // the MCP client's title or name, from initialize
+  onboarding_json: string | null; // see OnboardingState in onboarding.ts
   created_at: number;
   last_seen_at: number | null;
 }
@@ -117,7 +123,26 @@ async function newTokenPair() {
   return { access, refresh, accessHash: await sha256Hex(access), refreshHash: await sha256Hex(refresh) };
 }
 
-const AGENT_COLUMNS = "id, name, connects_via, wake_method, wake_url, wake_headers_json, wake_secret, wake_owner_key, created_at, last_seen_at";
+const AGENT_COLUMNS = "id, name, connects_via, wake_method, wake_url, wake_headers_json, wake_secret, wake_owner_key, wake_shared, platform, client_name, onboarding_json, created_at, last_seen_at";
+const NUDGE_EVERY = 15 * 60_000; // an agent that hasn't finished onboarding hears about it at most this often
+
+/**
+ * The agent whose webhook wakes this one, or null when nothing does. Its own webhook comes first.
+ * An agent that asked not to be woken ("none") isn't. Any other agent of a known platform is woken
+ * through the webhook shared for that platform, if there is one.
+ */
+export function wakeHook(agent: Agent, agents: Agent[]): Agent | null {
+  if (agent.wake_method === "webhook") return agent.wake_url ? agent : null;
+  if (agent.wake_method === "none") return null;
+  const shared = sharedWake(agents, agent.platform);
+  return shared && shared.id !== agent.id ? shared : null;
+}
+
+/** The agent whose webhook is shared with the rest of its platform. */
+export function sharedWake(agents: Agent[], platform: string | null): Agent | null {
+  if (!sharesWake(platform)) return null;
+  return agents.find((a) => a.platform === platform && a.wake_shared && a.wake_method === "webhook" && a.wake_url) ?? null;
+}
 
 export const PRIMARY_AGENT = "primary";
 /** The installing agent's name until it gives one, or the person renames it. */
@@ -133,6 +158,10 @@ export class Home extends DurableObject<Env> {
     const agentColumns = this.sql.exec("PRAGMA table_info(agents)").toArray().map((c) => c.name);
     if (!agentColumns.includes("oauth_client_id")) this.sql.exec("ALTER TABLE agents ADD COLUMN oauth_client_id TEXT");
     if (!agentColumns.includes("wake_owner_key")) this.sql.exec("ALTER TABLE agents ADD COLUMN wake_owner_key INTEGER NOT NULL DEFAULT 0");
+    if (!agentColumns.includes("wake_shared")) this.sql.exec("ALTER TABLE agents ADD COLUMN wake_shared INTEGER NOT NULL DEFAULT 0");
+    if (!agentColumns.includes("platform")) this.sql.exec("ALTER TABLE agents ADD COLUMN platform TEXT");
+    if (!agentColumns.includes("client_name")) this.sql.exec("ALTER TABLE agents ADD COLUMN client_name TEXT");
+    if (!agentColumns.includes("onboarding_json")) this.sql.exec("ALTER TABLE agents ADD COLUMN onboarding_json TEXT");
   }
 
   private one<T>(query: string, ...args: unknown[]): T | null {
@@ -219,7 +248,7 @@ export class Home extends DurableObject<Env> {
     return this.all<Agent>(`SELECT ${AGENT_COLUMNS} FROM agents ORDER BY created_at`);
   }
 
-  updateAgent(id: string, patch: Partial<Pick<Agent, "name" | "connects_via" | "wake_method" | "wake_url" | "wake_headers_json" | "wake_secret" | "wake_owner_key">>) {
+  updateAgent(id: string, patch: Partial<Pick<Agent, "name" | "connects_via" | "wake_method" | "wake_url" | "wake_headers_json" | "wake_secret" | "wake_owner_key" | "wake_shared" | "platform">>) {
     const fields = Object.entries(patch).filter(([, v]) => v !== undefined);
     if (!fields.length) return this.getAgent(id);
     this.sql.exec(
@@ -227,6 +256,57 @@ export class Home extends DurableObject<Env> {
       ...fields.map(([, v]) => v), id,
     );
     return this.getAgent(id);
+  }
+
+  /**
+   * An MCP client said who it is. Tack keeps the name, works out the product from it if it doesn't
+   * know yet, and names the agent after it until someone gives it a name.
+   */
+  noteClient(id: string, client: string) {
+    const agent = this.getAgent(id);
+    if (!agent || !client) return;
+    const detected = detectPlatform([client]);
+    const platform = (!agent.platform || agent.platform === "generic") && detected !== "generic" ? detected : agent.platform;
+    this.sql.exec("UPDATE agents SET client_name = ?, platform = ?, name = ? WHERE id = ?",
+      client, platform, agent.name === DEFAULT_AGENT_NAME ? client : agent.name, id);
+  }
+
+  /** Who to wake for this agent: the agent, and the agent whose webhook to call (itself, the shared one, or none). */
+  wakeTarget(id: string): { agent: Agent | null; hook: Agent | null } {
+    const agents = this.listAgents();
+    const agent = agents.find((a) => a.id === id) ?? null;
+    return { agent, hook: agent && wakeHook(agent, agents) };
+  }
+
+  /** Shares this agent's webhook with the other agents of its platform, or stops. One webhook per platform. */
+  setWakeShared(id: string, on: boolean) {
+    const agent = this.getAgent(id);
+    if (!agent) return;
+    if (on) this.sql.exec("UPDATE agents SET wake_shared = 0 WHERE platform = ? AND id != ?", agent.platform, id);
+    this.sql.exec("UPDATE agents SET wake_shared = ? WHERE id = ?", on ? 1 : 0, id);
+  }
+
+  /** Records a step's answer, or that the person skipped the rest. Read and written in one go. */
+  updateOnboarding(id: string, change: { step: StepId; status: "done" | "skipped"; answer: string } | { skip_rest: true }) {
+    const agent = this.getAgent(id);
+    if (!agent) return null;
+    const state = readOnboarding(agent.onboarding_json);
+    if ("skip_rest" in change) state.skipped_at = now();
+    else state.steps[change.step] = { status: change.status, answer: change.answer, at: now() };
+    this.sql.exec("UPDATE agents SET onboarding_json = ? WHERE id = ?", JSON.stringify(state), id);
+    return this.getAgent(id);
+  }
+
+  /** A short reminder to finish onboarding, at most every 15 minutes, until it's done or skipped. */
+  claimNudge(id: string): string | null {
+    const agent = this.getAgent(id);
+    if (!agent) return null;
+    const progress = onboardingProgress(agent);
+    const state = readOnboarding(agent.onboarding_json);
+    if (progress.complete || (state.nudged_at && now() - state.nudged_at < NUDGE_EVERY)) return null;
+    state.nudged_at = now();
+    this.sql.exec("UPDATE agents SET onboarding_json = ? WHERE id = ?", JSON.stringify(state), id);
+    return nudgeText(progress);
   }
 
   deleteAgent(id: string) {

@@ -13,6 +13,7 @@ Some profiles are mostly guesses. If you use one of these products, a pull reque
 | `connects` | `mcp`, `api` or both, the usual way first. |
 | `setup` | How to connect Tack, in the product's own words. `{mcp}` and `{api}` become the Tack's addresses. |
 | `wake.webhook`, `wake.checkin` | Whether something outside can start the agent, and whether it can run on a schedule. Each has `can` (yes, no or unknown), a `confidence` and `how`, the steps in the product's terms. |
+| `webhook_needs_key` | Set when the product's webhook needs a key only the person can copy. Onboarding then has the agent send `needs_key`, and the person pastes the key in Tack. |
 | `has_shared_memory`, `has_multiple_bots` | `true`, `false` or `null` for unknown. When both can be true, onboarding offers to make every new bot join Tack. |
 | `notes` | Limits and caveats worth telling the agent. |
 | `sources` | Links that back the profile up. |

@@ -2,9 +2,11 @@ import { VERSION } from "./version";
 import { type Env, HttpError, bad, boardStub, homeStub, randomId, expiryFrom, notFound, readCapped } from "./util";
 import { type Actor, KINDS, FREEFORM, bytesToB64, transferTack } from "./board";
 import { contentUrl } from "./content";
-import { PRIMARY_AGENT } from "./home";
+import { type Agent, PRIMARY_AGENT, DEFAULT_AGENT_NAME, sharedWake, wakeHook } from "./home";
 import { GUIDE } from "./guide";
 import { newWebhookSecret } from "./wake";
+import { PLATFORMS, PLATFORM_IDS, detectPlatform, isPlatformId } from "./platforms";
+import { STEPS, onboardingProgress, onboardingSteps, platformSummary, readOnboarding } from "./onboarding";
 
 // Every agent operation, defined once. The MCP server lists these as tools and the web API exposes
 // them as POST /api/v1/<name>. Schemas are plain JSON Schema so both can share them.
@@ -49,6 +51,42 @@ const files = {
 
 const WAKE_METHODS = ["webhook", "checkin", "none"];
 
+/** What onboard returns: the platform, the person's progress, and every step with its options and calls. */
+function onboardingGuide(agent: Agent, agents: Agent[], ctx: OpContext, bot: string | null, saidPlatform: boolean) {
+  const platform = PLATFORMS[agent.platform ?? "generic"] ?? PLATFORMS.generic;
+  const shared = sharedWake(agents, agent.platform);
+  const hook = wakeHook(agent, agents);
+  const progress = onboardingProgress(agent);
+  const steps = onboardingSteps({
+    origin: ctx.origin, platform, bot,
+    agent: { id: agent.id, name: agent.name, named: agent.name !== DEFAULT_AGENT_NAME, wake_method: agent.wake_method, wake_shared: !!agent.wake_shared, primary: agent.id === PRIMARY_AGENT },
+    hook: hook && { id: hook.id, name: hook.name },
+    shared: shared && { id: shared.id, name: shared.name },
+    installer: agents.find((a) => a.id === PRIMARY_AGENT)?.name ?? "the agent that installed Tack",
+  }, readOnboarding(agent.onboarding_json));
+  const others = PLATFORM_IDS.filter((id) => id !== "generic");
+  return {
+    you: {
+      agent_id: agent.id, name: agent.name, bot,
+      tip: bot ? `If other bots use this same connection, pass bot: "${bot}" when you make boards and tacks, so the person sees you made them and wake-ups about them say they're for you.` : undefined,
+    },
+    platform: {
+      ...platformSummary(platform, ctx.origin),
+      known_from: saidPlatform ? "You said so."
+        : platform.id === "generic" ? `Tack couldn't tell from your app's name. If you run in one of these, call onboard with platform set to its id: ${others.map((id) => `${id} (${PLATFORMS[id].name})`).join(", ")}.`
+        : `Tack thinks you run in ${platform.name}. If that's wrong, call onboard with platform.`,
+    },
+    shared_wakeup: shared ? { from: shared.id === agent.id ? "you" : shared.name, wakes: `${platform.name} agents with no webhook of their own` } : null,
+    progress,
+    how_to: progress.complete
+      ? "Setup is done. To change an answer, make that option's calls again."
+      : "Ask the person each step's ask_the_person in your own words, one step at a time, starting with progress.next. Make the calls of the option they pick, in order, filling in the values in <angle brackets>. The last call records their answer, so you can stop and carry on later. To skip a step, record answer skip. If they'd rather stop for now, call onboard with skip_rest: true.",
+    steps,
+  };
+}
+
+const cleanName = (v: unknown) => (v === undefined || v === null ? null : String(v).trim().slice(0, 60) || null);
+
 const urls = (origin: string, b: string, t?: string) => (t ? `${origin}/b/${b}/t/${t}` : `${origin}/b/${b}`);
 
 async function withUrl(info: any, ctx: OpContext, board: string) {
@@ -60,6 +98,39 @@ async function withUrl(info: any, ctx: OpContext, board: string) {
 }
 
 export const OPS: Record<string, Op> = {
+  onboard: {
+    description: "New here? Call this first, then walk the person through it. It returns plain questions to ask them one at a time (what to call you, how you hear about their answers, a Welcome board, Tack on their phone, and whether new bots join too), each with options and the exact Tack calls for each answer. Send step and answer to record what they picked, so you can stop and carry on later. It also says which product Tack thinks you run in: pass platform if that's wrong.",
+    input: obj({
+      platform: str("The product you run in, if Tack has it wrong", { enum: PLATFORM_IDS }),
+      bot_name: str("Your own name, when you're one of several bots in your product, such as Scout"),
+      step: str("Record the person's answer to this step", { enum: [...STEPS] }),
+      answer: str("The id of the option they picked, or skip"),
+      skip_rest: { type: "boolean", description: "The person doesn't want to set up any more for now. Stops the reminders." },
+    }),
+    run: async (a, ctx) => {
+      if (ctx.actor.kind !== "agent") throw bad("Only agents onboard");
+      if (a.platform !== undefined && !isPlatformId(a.platform)) throw bad(`platform must be one of: ${PLATFORM_IDS.join(", ")}`);
+      if ((a.step === undefined) !== (a.answer === undefined)) throw bad("Send step and answer together");
+      const home = homeStub(ctx.env);
+      let agents = await home.listAgents();
+      let agent = agents.find((x) => x.id === ctx.actor.id);
+      if (!agent) throw notFound("This agent isn't connected anymore");
+      const platform = a.platform ?? agent.platform ?? detectPlatform([agent.client_name, agent.name]);
+      if (platform !== agent.platform) agent = (await home.updateAgent(agent.id, { platform }))!;
+      const bot = cleanName(a.bot_name);
+      if (a.step !== undefined) {
+        const step = onboardingGuide(agent, agents, ctx, bot, false).steps.find((s) => s.id === a.step);
+        if (!step) throw bad(`${a.step} isn't one of your steps`);
+        const answers = [...step.options.map((o) => o.id), "skip"];
+        if (!answers.includes(String(a.answer))) throw bad(`The answer to ${step.id} is one of: ${answers.join(", ")}`);
+        await home.updateOnboarding(agent.id, { step: step.id, status: a.answer === "skip" ? "skipped" : "done", answer: String(a.answer) });
+      }
+      if (a.skip_rest === true) await home.updateOnboarding(agent.id, { skip_rest: true });
+      agents = await home.listAgents();
+      return onboardingGuide(agents.find((x) => x.id === agent.id)!, agents, ctx, bot, a.platform !== undefined);
+    },
+  },
+
   tack_guide: {
     description: "How to use Tack well: tack kinds, the in-page runtime (tack.send, tack.state), the optional design kit, and how to make tacks that look great on phones. Read once before your first tack in a conversation.",
     input: obj({}),
