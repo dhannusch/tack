@@ -109,7 +109,6 @@ button { font: inherit; color: inherit; }
 .titlerow .btn.danger { color: var(--bad); font-size: 13px; }
 .rename { font: inherit; font-size: inherit; font-weight: inherit; letter-spacing: inherit; color: var(--fg); background: var(--surf); border: 1px solid var(--line); border-radius: 10px; padding: 2px 10px; min-width: 0; width: min(100%, 520px); }
 .rename:focus { outline: 2px solid var(--sig); outline-offset: 1px; }
-.bhead .rename { font-size: 30px; font-weight: 600; letter-spacing: -.025em; }
 
 /* tack view */
 .tackwrap { display: flex; flex: 1; min-height: 0; }

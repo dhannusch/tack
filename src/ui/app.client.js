@@ -479,7 +479,7 @@
         </header>
         <div class="boardwrap">
           <div class="boardbody">
-            <div class="bhead"><div class="titlerow"><h1 id="btitle">${esc(b.title)}</h1>${C.owner ? `<button class="btn ghost icon" id="editBoard" aria-label="Edit board" title="Edit board">${I.pencil}</button><button class="btn ghost icon" id="deleteBoard" aria-label="Delete board" title="Delete board">${I.trash}</button>` : ""}</div>${b.description ? `<p>${esc(b.description)}</p>` : ""}
+            <div class="bhead"><div class="titlerow"><h1>${esc(b.title)}</h1>${C.owner ? `<button class="btn ghost icon" id="editBoard" aria-label="Edit board" title="Edit board">${I.pencil}</button><button class="btn ghost icon" id="deleteBoard" aria-label="Delete board" title="Delete board">${I.trash}</button>` : ""}</div>${b.description ? `<p>${esc(b.description)}</p>` : ""}
               ${working ? `<div class="status" style="margin-top:10px"><span class="dots"><i></i><i></i><i></i></span>${esc(working.name)} is working on this board</div>` : ""}</div>
             ${asks.length ? `<section class="sec" aria-label="Needs you"><h2>Needs you <span>${asks.length}</span></h2><div class="grid">${asks.map((t) => cardHTML(t, canRespond)).join("")}</div></section>` : ""}
             ${sections.map((s) => block(s, rest.filter((t) => t.section === s))).join("")}
