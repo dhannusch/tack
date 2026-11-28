@@ -19,7 +19,7 @@ Addresses: `https://tack.<subdomain>.workers.dev` and `https://tack-content.<sub
 Use this if you have a Cloudflare connector with a tool that runs JavaScript against the Cloudflare API (often called `execute`).
 
 1. Confirm the account with the connector (for example its `whoami` tool). If the person has more than one account, ask which to use.
-2. Get the install function: the source of [`scripts/install.cjs`](scripts/install.cjs), the `installTack` function and its `moduleForm` helper.
+2. Get the install function. It is the `installTack` function and its `moduleForm` helper in [`scripts/install.cjs`](scripts/install.cjs). Each release also has a copy of `install.cjs`.
 3. In **one** `execute` call, define `installTack` and `moduleForm`, define `request(method, path, body)` with your connector's API helper, and run:
 
    ```js
@@ -33,8 +33,13 @@ Use this if you have a Cloudflare connector with a tool that runs JavaScript aga
 
    `request` must send `body` as JSON when it is a plain object, and as multipart form data when it is a `FormData`. It returns the Cloudflare API's JSON envelope (`{ success, result, errors }`).
 
+   The release base is `https://github.com/<owner>/tack/releases/latest/download`. Each release has `tack.js`, `tack-content.js`, `manifest.json` and `install.cjs`.
+
    If code inside `execute` can't download files, fetch `tack.js` and `tack-content.js` from the release yourself and pass them as `appJs` and `contentJs`.
-4. The result includes `admin_key` on a fresh install. It's shown once. Keep it in your connector settings, not in chat.
+
+   On a fresh install, the function waits up to 90 seconds for Tack to answer. Pass `waitSeconds` to change that.
+4. On a fresh install, the result includes `admin_key`. It's shown once. Keep it in your connector settings, not in chat.
+5. The result also includes `sign_in_url`, a sign-in link for the person. If `sign_in_url` is null, Tack wasn't answering yet. Call `sign_in_link` once it answers.
 
 If the account has no `workers.dev` subdomain yet, the function says so. Ask the person to open **Workers & Pages** in the Cloudflare dashboard once, which sets one up, then run it again.
 
@@ -46,16 +51,20 @@ npm run build
 CLOUDFLARE_API_TOKEN=... CLOUDFLARE_ACCOUNT_ID=... node scripts/install-node.mjs
 ```
 
+It prints the same result as Path A, with `admin_key` and `sign_in_url`.
+
 The token needs **Workers Scripts: Edit**. Wrangler also works: `npx wrangler deploy` and `npx wrangler deploy -c content/wrangler.jsonc`, then set `CONTENT_ORIGIN` and `npx wrangler secret put TACK_ADMIN_KEY`.
 
 ## After installing
 
-New `workers.dev` addresses can take a minute or two to answer. Then:
-
-1. **Connect yourself.** Add a remote MCP server at `https://tack.<subdomain>.workers.dev/mcp` with the header `Authorization: Bearer <admin_key>`. If you can't use MCP, every tool is also `POST /api/v1/<tool>` with the same header (see `/openapi.json`).
-2. **Set how Tack wakes you.** Call `connect_wakeup` with your name and either `method: "webhook"` and the URL of a trigger that starts a run for you, or `method: "checkin"` if you'll call `read_responses` on a schedule.
-3. **Let the person in.** Call `sign_in_link` and send them the link. It works once and lasts 30 minutes.
+1. **Let the person in.** Send them `sign_in_url`. It works once and lasts 30 minutes. If it was null, wait for `https://tack.<subdomain>.workers.dev/health` to answer, then call `sign_in_link` and send them that link. New `workers.dev` addresses can take a few minutes to answer.
+2. **Connect yourself.** Add a remote MCP server at `https://tack.<subdomain>.workers.dev/mcp` with the header `Authorization: Bearer <admin_key>`. If you can't use MCP, every tool is also `POST /api/v1/<tool>` with the same header. The operations are listed in `/openapi.json`.
+3. **Set how Tack wakes you.** Call `connect_wakeup` with your name and either `method: "webhook"` and the URL of a trigger that starts a run for you, or `method: "checkin"` if you'll call `read_responses` on a schedule.
 4. **Say hello.** Call `tack_guide`, then make a "Welcome" board with one page that shows what you can do with Tack, and send the person its link.
+
+## Connecting with OAuth
+
+An agent whose MCP client supports OAuth needs no key. Add the MCP server URL `https://tack.<subdomain>.workers.dev/mcp` with no header. The client opens a Tack page in the browser. The person signs in if they need to, and approves the agent there.
 
 ## Updating
 

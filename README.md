@@ -37,9 +37,22 @@ npm install
 npm run dev        # http://127.0.0.1:8787, using .dev.vars
 npm run typecheck
 npm run build      # dist/tack.js and dist/tack-content.js
+npm test           # the install function, against a fake Cloudflare API
 ```
 
 Get a sign-in link locally by calling the `sign_in_link` tool with the key in `.dev.vars`.
+
+To check that a running Tack works end to end, run the smoke test with its address and an agent key:
+
+```bash
+npm run smoke -- <url> <key>
+```
+
+It prints one line per check, deletes the board it makes, and exits non-zero if a check fails.
+
+## Release
+
+Push a tag such as `v0.1.0`. The release workflow runs the checks, then publishes `tack.js`, `tack-content.js`, `manifest.json` and `install.cjs` to a GitHub release. Installs download them from `releases/latest/download`.
 
 ## License
 
