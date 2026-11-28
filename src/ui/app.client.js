@@ -62,6 +62,7 @@
   const tackHref = (id) => (C.share ? `/s/${C.share}/t/${id}` : `/b/${C.boardId}/t/${id}`);
   const boardHref = () => (C.share ? `/s/${C.share}` : `/b/${C.boardId}`);
   const plural = (n, one, many) => n + " " + (n === 1 ? one : many);
+  const theme = () => document.documentElement.dataset.theme || "system";
 
   const I = {
     pin: '<svg viewBox="0 0 64 64" width="20" height="20" aria-hidden="true"><defs><mask id="tk-gloss" maskUnits="userSpaceOnUse" x="0" y="0" width="64" height="64"><rect width="64" height="64" fill="#fff"/><path d="M17.25 24.72A12.5 12.5 0 0 1 26.83 16.69" fill="none" stroke="#000" stroke-width="4.5" stroke-linecap="round"/></mask></defs><path fill="currentColor" fill-rule="evenodd" opacity=".22" d="M16 35a19 19 0 1 0 38 0a19 19 0 1 0 -38 0ZM10 29a19 19 0 1 0 38 0a19 19 0 1 0 -38 0Z"/><circle cx="29" cy="29" r="19" fill="currentColor" mask="url(#tk-gloss)"/></svg>',
@@ -579,6 +580,8 @@
           </section>
           <div><h1 style="font-size:20px">Share links</h1><p class="mut" style="margin:4px 0 0">Every link that's still open.</p></div>
           <div class="links">${shares.length ? shares.map((l) => `<div class="l"><div style="flex:1;min-width:0"><div style="font-weight:500">${esc(l.label || boardTitle(l.board_id))}</div><div class="mut" style="font-size:12px">${esc(boardTitle(l.board_id))} · ${l.tack_id ? "one tack" : "whole board"} · ${l.access === "respond" ? "can respond" : "view only"} · ${l.expires_at ? "ends " + until(l.expires_at) : "never expires"} · ${l.last_opened_at ? "opened " + ago(l.last_opened_at) : "not opened yet"}</div></div><button class="linkbtn" data-revoke="${l.id}">Revoke</button></div>`).join("") : `<p class="mut" style="font-size:13px">No open links.</p>`}</div>
+          <div><h1 style="font-size:20px">Appearance</h1><p class="mut" style="margin:4px 0 12px">Applies to this browser.</p>
+            <div class="seg" id="theme" style="grid-template-columns:repeat(3,minmax(0,1fr));max-width:340px" role="group" aria-label="Theme">${[["system", "System"], ["light", "Light"], ["dark", "Dark"]].map(([v, l]) => `<button data-mode="${v}" aria-pressed="${theme() === v}">${l}</button>`).join("")}</div></div>
           <div><h1 style="font-size:20px">This Tack</h1><p class="mut mono" style="margin:6px 0 0;font-size:12.5px">${esc(origin)}</p></div>
           <form method="post" action="/auth/sign-out"><button class="btn">Sign out</button></form>
         </div></div>`;
@@ -588,6 +591,12 @@
       }));
       app.querySelectorAll("[data-del]").forEach((b) => (b.onclick = async () => { if (b.dataset.sure) { await api(`/ui/agents/${b.dataset.del}`, { method: "DELETE" }); render(); } else { b.dataset.sure = "1"; b.textContent = "Press again to disconnect"; } }));
       app.querySelectorAll("[data-revoke]").forEach((b) => (b.onclick = async () => { await api(`/ui/shares/${b.dataset.revoke}`, { method: "DELETE" }); toast("Link revoked"); render(); }));
+      app.querySelectorAll("[data-mode]").forEach((b) => (b.onclick = () => {
+        const t = b.dataset.mode;
+        try { if (t === "system") localStorage.removeItem("tack:theme"); else localStorage.setItem("tack:theme", t); } catch {}
+        window.__tackTheme(t);
+        app.querySelectorAll("[data-mode]").forEach((x) => x.setAttribute("aria-pressed", String(x === b)));
+      }));
       const f = document.getElementById("newAgent");
       if (f) f.onsubmit = async (e) => { e.preventDefault(); newKey = await api("/ui/agents", { method: "POST", body: { name: f.name.value.trim() || "New agent" } }); render(); };
       const cp = document.getElementById("copyPrompt");

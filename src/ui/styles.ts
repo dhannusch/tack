@@ -1,6 +1,10 @@
 // Tack's own interface: crisp monochrome. Black, white and greys; one blue that only ever means
 // "an agent is doing something right now". Geist for interface text, Geist Mono for addresses.
 
+// Dark tokens apply when the person picks Dark, or picks nothing and the system is dark.
+const DARK = `--bg: #0d0d0d; --side: #111111; --surf: #161616; --stage: #111111; --fg: #ededed; --mut: #a3a3a3; --line: #262626;
+  --soft: #1f1f1f; --sig: #5aa2ff; --sigsoft: #15253d; --ok: #3fb27f; --bad: #ef6a5f; --dim: rgb(0 0 0 / .6); color-scheme: dark;`;
+
 export const APP_CSS = /* css */ `
 :root {
   --bg: #ffffff; --side: #f9f9f9; --surf: #ffffff; --stage: #f6f6f6; --fg: #0d0d0d; --mut: #5c5c5c; --line: #e6e6e6;
@@ -9,10 +13,8 @@ export const APP_CSS = /* css */ `
   --ease: cubic-bezier(.23, 1, .32, 1);
   color-scheme: light;
 }
-@media (prefers-color-scheme: dark) {
-  :root { --bg: #0d0d0d; --side: #111111; --surf: #161616; --stage: #111111; --fg: #ededed; --mut: #a3a3a3; --line: #262626;
-    --soft: #1f1f1f; --sig: #5aa2ff; --sigsoft: #15253d; --ok: #3fb27f; --bad: #ef6a5f; --dim: rgb(0 0 0 / .6); color-scheme: dark; }
-}
+:root[data-theme="dark"] { ${DARK} }
+@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) { ${DARK} } }
 * { box-sizing: border-box; }
 html, body { margin: 0; background: var(--bg); color: var(--fg); font: 14px/1.5 var(--font); -webkit-font-smoothing: antialiased; }
 ::selection { background: var(--sigsoft); }

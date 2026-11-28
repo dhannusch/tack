@@ -10,6 +10,11 @@ const FONTS = `<link rel="preconnect" href="https://fonts.googleapis.com"><link 
 
 const FAVICON = `data:image/svg+xml,${encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><style>.i{fill:#0d0d0d}@media (prefers-color-scheme:dark){.i{fill:#ededed}}</style><path class="i" fill-rule="evenodd" opacity=".3" d="M3 9a6 6 0 1 0 12 0a6 6 0 1 0 -12 0ZM1 7a6 6 0 1 0 12 0a6 6 0 1 0 -12 0Z"/><circle class="i" cx="7" cy="7" r="6"/></svg>')}`;
 
+// Runs before first paint so a chosen theme never flashes the other one. Settings calls __tackTheme too.
+const THEME_JS = `(function(){var d=document.documentElement;window.__tackTheme=function(t){if(t==="light"||t==="dark")d.dataset.theme=t;else delete d.dataset.theme;
+document.querySelectorAll('meta[name="theme-color"]').forEach(function(m){m.content=t==="dark"||(t!=="light"&&m.media.indexOf("dark")>0)?"#0d0d0d":"#ffffff"})};
+var t=null;try{t=localStorage.getItem("tack:theme")}catch(e){}window.__tackTheme(t)})();`;
+
 interface PageConfig {
   page: "home" | "board" | "tack" | "settings";
   boardId?: string;
@@ -30,6 +35,7 @@ function page(title: string, config: PageConfig | null, body = "", status = 200,
 <link rel="manifest" href="/manifest.webmanifest"><link rel="apple-touch-icon" href="/apple-touch-icon.png">
 <meta name="apple-mobile-web-app-title" content="Tack"><meta name="mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)"><meta name="theme-color" content="#0d0d0d" media="(prefers-color-scheme: dark)">
+<script nonce="${nonce}">${THEME_JS}</script>
 <style>${APP_CSS}</style></head><body>${body || `<div id="app"></div>`}<div class="toast" id="toast" role="status"></div>
 ${config ? `<script nonce="${nonce}">window.__TACK__=${JSON.stringify(config).replace(/</g, "\\u003c")};</script><script nonce="${nonce}">${CLIENT_JS}</script>` : ""}
 </body></html>`;
