@@ -47,6 +47,8 @@ const files = {
   }, ["path", "content"]),
 };
 
+const WAKE_METHODS = ["webhook", "checkin", "none"];
+
 const urls = (origin: string, b: string, t?: string) => (t ? `${origin}/b/${b}/t/${t}` : `${origin}/b/${b}`);
 
 async function withUrl(info: any, ctx: OpContext, board: string) {
@@ -104,7 +106,7 @@ export const OPS: Record<string, Op> = {
   update_board: {
     description: "Rename a board, change its description or sections, or set when it expires.",
     input: obj({ board_id: boardId, title: str("New title"), description: str("New description"), sections: { type: "array", items: { type: "string" } }, expires_in_hours: expires }, ["board_id"]),
-    run: async (a, ctx) => boardStub(ctx.env, a.board_id).updateBoard(a, ctx.actor),
+    run: async (a, ctx) => boardStub(ctx.env, a.board_id).updateBoard({ title: a.title, description: a.description, sections: a.sections, expires_in_hours: a.expires_in_hours }, ctx.actor),
   },
 
   delete_board: {
@@ -261,16 +263,17 @@ export const OPS: Record<string, Op> = {
     description: "Tell Tack how to wake you when the person responds. method 'webhook' needs url (for example a routine's trigger address) and optionally headers your service needs. 'checkin' means you'll call read_responses on your own schedule. Returns the secret Tack signs webhooks with.",
     input: obj({
       name: str("Your name as the person knows you, such as Grok"),
-      method: str("How to wake you", { enum: ["webhook", "checkin", "none"] }),
+      method: str("How to wake you", { enum: WAKE_METHODS }),
       url: str("Webhook address"),
       headers: { type: "object", description: "Extra headers to send, such as an Authorization header your service requires" },
     }, ["method"]),
     run: async (a, ctx) => {
       if (ctx.actor.kind !== "agent") throw bad("Only agents can set this");
+      if (!WAKE_METHODS.includes(a.method)) throw bad(`method must be one of: ${WAKE_METHODS.join(", ")}`);
       if (a.method === "webhook" && !/^https:\/\//.test(a.url ?? "")) throw bad("A webhook needs an https:// url");
       const secret = a.method === "webhook" ? newWebhookSecret() : null;
       const agent = await homeStub(ctx.env).updateAgent(ctx.actor.id, {
-        name: a.name, wake_method: a.method, wake_url: a.method === "webhook" ? a.url : null,
+        name: a.name === undefined ? undefined : String(a.name).trim().slice(0, 60) || undefined, wake_method: a.method, wake_url: a.method === "webhook" ? a.url : null,
         wake_headers_json: a.headers ? JSON.stringify(a.headers) : null, wake_secret: secret,
       });
       return { agent: agent?.name, method: a.method, signing_secret: secret, note: secret ? "Webhooks are signed with this secret using the Standard Webhooks format (webhook-id, webhook-timestamp, webhook-signature headers). Verifying is optional." : undefined };
