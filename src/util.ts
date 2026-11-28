@@ -115,6 +115,33 @@ export function b64ToBytes(b64: string): Uint8Array {
   return out;
 }
 
+/** A response body, or null when it is over cap bytes. Stops reading as soon as it is, whatever Content-Length said. */
+export async function readCapped(res: Response, cap: number): Promise<Uint8Array<ArrayBuffer> | null> {
+  if (Number(res.headers.get("content-length") ?? 0) > cap) return null;
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  if (res.body) {
+    const reader = res.body.getReader();
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      size += value.byteLength;
+      if (size > cap) {
+        await reader.cancel();
+        return null;
+      }
+      chunks.push(value);
+    }
+  }
+  const out = new Uint8Array(size);
+  let at = 0;
+  for (const c of chunks) {
+    out.set(c, at);
+    at += c.byteLength;
+  }
+  return out;
+}
+
 export const hours = (h: number) => h * 3600_000;
 
 export function expiryFrom(hoursFromNow: unknown): number | null {

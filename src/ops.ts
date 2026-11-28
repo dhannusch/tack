@@ -1,5 +1,5 @@
 import { VERSION } from "./version";
-import { type Env, HttpError, bad, boardStub, homeStub, randomId, expiryFrom, notFound } from "./util";
+import { type Env, HttpError, bad, boardStub, homeStub, randomId, expiryFrom, notFound, readCapped } from "./util";
 import { type Actor, KINDS, FREEFORM, bytesToB64 } from "./board";
 import { contentUrl } from "./content";
 import { PRIMARY_AGENT } from "./home";
@@ -249,12 +249,11 @@ export const OPS: Record<string, Op> = {
       const res = await fetch(u.toString(), { redirect: "follow", signal: AbortSignal.timeout(30_000) });
       if (!res.ok) throw bad(`Couldn't fetch that file: the site answered ${res.status}`);
       const max = ctx.env.FILES ? 95_000_000 : 1_900_000;
-      const len = Number(res.headers.get("content-length") ?? 0);
-      if (len > max) throw bad(`That file is ${(len / 1e6).toFixed(1)} MB, over the ${(max / 1e6).toFixed(1)} MB limit${ctx.env.FILES ? "" : " (turn on R2 for larger files)"}`);
-      const bytes = await res.arrayBuffer();
+      const bytes = await readCapped(res, max);
+      if (!bytes) throw bad(`That file is over the ${(max / 1e6).toFixed(1)} MB limit${ctx.env.FILES ? "" : " (turn on R2 for larger files)"}`);
       const type = res.headers.get("content-type") ?? undefined;
       const name = decodeURIComponent(u.pathname.split("/").pop() || "file").replace(/[^\w.\- ]+/g, "_") || "file";
-      const info = await boardStub(ctx.env, a.board_id).createFileTack({ title: a.title ?? name, filename: name, bytes, type, section: a.section, card: a.card, expires_in_hours: a.expires_in_hours }, ctx.actor);
+      const info = await boardStub(ctx.env, a.board_id).createFileTack({ title: a.title ?? name, filename: name, bytes: bytes.buffer, type, section: a.section, card: a.card, expires_in_hours: a.expires_in_hours }, ctx.actor);
       return withUrl(info, ctx, a.board_id);
     },
   },

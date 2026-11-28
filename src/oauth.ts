@@ -1,4 +1,4 @@
-import { type Env, json, homeStub, sha256Hex, safeEqual } from "./util";
+import { type Env, json, homeStub, sha256Hex, safeEqual, readCapped } from "./util";
 import type { OAuthClient, TokenSet } from "./home";
 import { messagePage, approvePage } from "./ui/pages";
 
@@ -111,32 +111,14 @@ async function fetchClientMetadata(clientId: string): Promise<OAuthClient | null
   try {
     const res = await fetch(clientId, { headers: { accept: "application/json" }, redirect: "manual", signal: AbortSignal.timeout(5000) });
     if (res.status !== 200) return null;
-    const text = await readCapped(res, METADATA_CAP);
-    const doc = text === null ? null : JSON.parse(text);
+    const body = await readCapped(res, METADATA_CAP);
+    const doc = body === null ? null : JSON.parse(new TextDecoder().decode(body));
     if (!isRecord(doc) || doc.client_id !== clientId) return null;
     const redirectUris = redirectList(doc.redirect_uris);
     if (!redirectUris) return null;
     return { client_id: clientId, name: clientName(doc.client_name, clientId), redirect_uris: redirectUris, source: "metadata_url", secret_hash: null };
   } catch {
     return null;
-  }
-}
-
-async function readCapped(res: Response, cap: number): Promise<string | null> {
-  if (Number(res.headers.get("content-length") ?? 0) > cap || !res.body) return null;
-  const reader = res.body.getReader();
-  const decoder = new TextDecoder();
-  let text = "";
-  let size = 0;
-  for (;;) {
-    const { done, value } = await reader.read();
-    if (done) return text + decoder.decode();
-    size += value.byteLength;
-    if (size > cap) {
-      await reader.cancel();
-      return null;
-    }
-    text += decoder.decode(value, { stream: true });
   }
 }
 
