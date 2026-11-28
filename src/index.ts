@@ -163,8 +163,10 @@ async function uiApi(request: Request, env: Env, url: URL): Promise<Response> {
   // Owner-only management
   if (path === "/ui/home" && owner) {
     const home = homeStub(env);
-    const [boards, shares] = await Promise.all([home.listBoards(), home.listShares()]);
-    return json({ boards, shares });
+    const [boards, shares, agents] = await Promise.all([home.listBoards(), home.listShares(), home.listAgents()]);
+    // Agents whose webhook waits for the owner to paste its key, for the banner on home and boards.
+    const waiting = agents.filter((a) => a.wake_method === "needs_key").map((a) => ({ id: a.id, name: a.name, wake_url: a.wake_url }));
+    return json({ boards, shares, waiting });
   }
   if (path === "/ui/boards" && method === "POST" && owner) {
     const body = await request.json() as { title?: string; description?: string };

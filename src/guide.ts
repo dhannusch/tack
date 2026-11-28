@@ -10,6 +10,7 @@ export const INSTRUCTIONS = `Tack is the person's private canvas. Whenever an an
 - Use edit_tack for small changes, set_status while you work on something slow, and expires_in_hours for throwaway tacks.
 - move_tack puts a tack in a section, before another tack, or on another board with to_board_id. update_board adds, orders, renames and deletes sections.
 - The person can rename, move, reorder and remove tacks, and rename, reorder and delete sections. If something isn't where you left it, get_board and list_boards show where things are now.
+- If your webhook needs a key you can't pass on, call connect_wakeup with needs_key: true and give the person the link it returns.
 - Read tack_guide once before your first tack in a conversation.`;
 
 export const GUIDE = `# Making great tacks
@@ -86,7 +87,7 @@ Call \`connect_wakeup\`:
 - \`{"name": "<your name>", "method": "webhook", "url": "<an https address that starts a run for you>"}\` if you have a webhook trigger (for example a scheduled routine with a webhook trigger). Add \`headers\` if that address needs its own authorization.
 - \`{"name": "<your name>", "method": "checkin"}\` if you can't be woken from outside; then call \`read_responses\` on a schedule, such as every 30 minutes.
 
-If your webhook needs a header you can't send, such as your own key, give the person the address and ask them to finish it in Settings › Agents › Set up webhook.
+If that address needs a key you can't pass on, add \`"needs_key": true\` and send the person the sentence it returns. Its link opens Tack, where they paste the key once.
 
 ## 3. Learn the craft
 Call \`tack_guide\` (or read ${origin}/guide.md) before your first tack.

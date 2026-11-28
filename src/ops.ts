@@ -278,12 +278,13 @@ export const OPS: Record<string, Op> = {
   },
 
   connect_wakeup: {
-    description: "Tell Tack how to wake you when the person responds. method 'webhook' needs url (for example a routine's trigger address) and optionally headers your service needs. 'checkin' means you'll call read_responses on your own schedule. Returns the secret Tack signs webhooks with. To change only your name, send name alone: your wake-up and its secret stay as they are.",
+    description: "Tell Tack how to wake you when the person responds. method 'webhook' needs url (for example a routine's trigger address) and optionally headers your service needs. If that address needs a key you can't pass on, add needs_key: true: Tack keeps the address and returns a link for the person to paste the key, and until they do, responses wait as with checkin. 'checkin' means you'll call read_responses on your own schedule. Returns the secret Tack signs webhooks with. To change only your name, send name alone: your wake-up and its secret stay as they are.",
     input: obj({
       name: str("Your name as the person knows you, such as Grok"),
       method: str("How to wake you", { enum: WAKE_METHODS }),
       url: str("Webhook address"),
       headers: { type: "object", description: "Extra headers to send, such as an Authorization header your service requires" },
+      needs_key: { type: "boolean", description: "With webhook: the address needs a key you can't send, so the person pastes it in Tack" },
     }),
     run: async (a, ctx) => {
       if (ctx.actor.kind !== "agent") throw bad("Only agents can set this");
@@ -295,12 +296,22 @@ export const OPS: Record<string, Op> = {
       }
       if (!WAKE_METHODS.includes(a.method)) throw bad(`method must be one of: ${WAKE_METHODS.join(", ")}`);
       if (a.method === "webhook" && !/^https:\/\//.test(a.url ?? "")) throw bad("A webhook needs an https:// url");
-      const secret = a.method === "webhook" ? newWebhookSecret() : null;
+      if (a.needs_key && a.method !== "webhook") throw bad("needs_key goes with method webhook");
+      const waiting = a.method === "webhook" && a.needs_key === true;
+      const secret = a.method === "webhook" && !waiting ? newWebhookSecret() : null;
       const agent = await homeStub(ctx.env).updateAgent(ctx.actor.id, {
-        name, wake_method: a.method, wake_url: a.method === "webhook" ? a.url : null,
-        wake_headers_json: a.headers ? JSON.stringify(a.headers) : null, wake_secret: secret,
+        name, wake_method: waiting ? "needs_key" : a.method, wake_url: a.method === "webhook" ? a.url : null,
+        wake_headers_json: a.headers ? JSON.stringify(a.headers) : null, wake_secret: secret, wake_owner_key: 0,
       });
-      return { agent: agent?.name, method: a.method, signing_secret: secret, note: secret ? "Webhooks are signed with this secret using the Standard Webhooks format (webhook-id, webhook-timestamp, webhook-signature headers). Verifying is optional." : undefined };
+      if (waiting) {
+        const link = `${ctx.origin}/settings?connect=${ctx.actor.id}`;
+        return {
+          agent: agent?.name, method: "needs_key", link,
+          tell_the_person: `So Tack can wake me the moment you respond, open this link and paste my webhook's key: ${link}`,
+          note: "Send the person tell_the_person. Tack tests the key when they save it and wakes you from then on. Until then, call read_responses to see what they sent.",
+        };
+      }
+      return { agent: agent?.name, method: a.method, signing_secret: secret, note: secret ? "Webhooks are signed with this secret in the Standard Webhooks format (webhook-id, webhook-timestamp, webhook-signature headers) and GitHub's (X-Hub-Signature-256). Verifying is optional." : undefined };
     },
   },
 

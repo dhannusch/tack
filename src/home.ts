@@ -18,7 +18,9 @@ export interface BoardSummary {
   shared: number;
 }
 
-export type WakeMethod = "webhook" | "email" | "checkin" | "none";
+// needs_key: the agent sent its webhook address and the owner still has to paste the key. Wake-ups
+// wait as they do for checkin until then.
+export type WakeMethod = "webhook" | "needs_key" | "email" | "checkin" | "none";
 
 export interface Agent {
   id: string;
