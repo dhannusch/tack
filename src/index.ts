@@ -24,7 +24,14 @@ export default {
       const url = new URL(request.url);
       // Requests for the content hostname only ever get content.
       if (env.CONTENT_ORIGIN && url.origin === new URL(env.CONTENT_ORIGIN).origin) return serveContent(request, env);
-      if (!env.CONTENT_ORIGIN && (url.pathname.startsWith("/_c/") || url.pathname === "/_rt.js")) return serveContent(request, env);
+      // Without a content hostname, content shares the app's origin. Only local development may do that.
+      if (!env.CONTENT_ORIGIN && (url.pathname.startsWith("/_c/") || url.pathname === "/_rt.js")) {
+        if (["localhost", "127.0.0.1", "[::1]"].includes(url.hostname)) return serveContent(request, env);
+        return new Response(
+          "Tack won't serve tack content: CONTENT_ORIGIN is not set. Set it to the tack-content Worker's address, such as https://tack-content.<subdomain>.workers.dev, in the vars of wrangler.jsonc, then deploy again. Running the installer sets it for you.",
+          { status: 503, headers: { "content-type": "text/plain; charset=utf-8", "cache-control": "no-store" } },
+        );
+      }
       return await route(request, env, ctx, url);
     } catch (e) {
       return errorResponse(e, request);

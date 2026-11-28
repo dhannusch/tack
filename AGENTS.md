@@ -53,7 +53,7 @@ CLOUDFLARE_API_TOKEN=... CLOUDFLARE_ACCOUNT_ID=... node scripts/install-node.mjs
 
 It prints the same result as Path A, with `admin_key` and `sign_in_url`.
 
-The token needs **Workers Scripts: Edit**. Wrangler also works: `npx wrangler deploy` and `npx wrangler deploy -c content/wrangler.jsonc`, then set `CONTENT_ORIGIN` and `npx wrangler secret put TACK_ADMIN_KEY`.
+The token needs **Workers Scripts: Edit**. Wrangler also works: `npx wrangler deploy` and `npx wrangler deploy -c content/wrangler.jsonc`, then set `CONTENT_ORIGIN` to the content Worker's address (`https://tack-content.<subdomain>.workers.dev`) in the `vars` of `wrangler.jsonc` and run `npx wrangler deploy` again, then `npx wrangler secret put TACK_ADMIN_KEY`. Set `CONTENT_ORIGIN` in `wrangler.jsonc`, not in the dashboard, so later deploys keep it. Without it, Tack won't serve tack content.
 
 ## After installing
 

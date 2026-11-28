@@ -16,7 +16,9 @@
   "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Home", "Board"] }],
   "vars": {
     // Where tack content is served from. Set by the installer to the content Worker's address,
-    // or to your own separate content domain. Empty means "same origin" (local development only).
+    // or to your own separate content domain. Production must set it: when it is empty, Tack
+    // serves content only on localhost and answers 503 everywhere else. Set it here, not in the
+    // dashboard, so the next `wrangler deploy` keeps it.
     "CONTENT_ORIGIN": ""
   }
   // Optional: large files and video.
