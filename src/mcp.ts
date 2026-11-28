@@ -1,6 +1,7 @@
 import { OPS, runOp, type OpContext } from "./ops";
 import { INSTRUCTIONS } from "./guide";
-import { HttpError } from "./util";
+import { HttpError, homeStub } from "./util";
+import { DEFAULT_AGENT_NAME } from "./home";
 import { contentOrigin } from "./content";
 import { CARD_HTML, CARD_URI, PREVIEW_META, cardResource } from "./card";
 import { VERSION } from "./version";
@@ -74,6 +75,10 @@ async function dispatch(method: string, params: Record<string, any>, ctx: OpCont
   switch (method) {
     case "initialize": {
       const requested = String(params.protocolVersion ?? "");
+      const client = String(params.clientInfo?.title || params.clientInfo?.name || "").trim().slice(0, 60);
+      if (client && ctx.actor.kind === "agent" && ctx.actor.name === DEFAULT_AGENT_NAME) {
+        await homeStub(ctx.env).updateAgent(ctx.actor.id, { name: client }).catch(() => {});
+      }
       return {
         protocolVersion: SUPPORTED.includes(requested) ? requested : SUPPORTED[0],
         capabilities: { tools: { listChanged: false }, resources: {}, extensions: { "io.modelcontextprotocol/ui": {} } },

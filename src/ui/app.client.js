@@ -25,6 +25,21 @@
     clearTimeout(toastTimer);
     toastTimer = setTimeout(() => el.classList.remove("show"), 2200);
   };
+  // Swaps an element's text for an input. Enter or leaving the field saves; Escape cancels.
+  const inlineRename = (el, current, save, redraw, max = 80) => {
+    const input = document.createElement("input");
+    input.className = "rename"; input.value = current; input.maxLength = max; input.setAttribute("aria-label", "New name");
+    el.replaceWith(input); input.focus(); input.select();
+    let done = false;
+    const finish = async (keep) => {
+      if (done) return; done = true;
+      const v = input.value.trim();
+      if (keep && v && v !== current) { try { await save(v); toast("Renamed"); } catch (e) { toast(e.message); } }
+      redraw();
+    };
+    input.onkeydown = (e) => { if (e.key === "Enter") finish(true); if (e.key === "Escape") finish(false); };
+    input.onblur = () => finish(true);
+  };
   if (new URLSearchParams(location.search).has("signed-in")) {
     history.replaceState(null, "", location.pathname);
     setTimeout(() => toast("You're signed in on this browser"), 300);
@@ -55,7 +70,8 @@
     plus: '<svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"></path></svg>',
     pulse: '<svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12h4l3-7 4 14 3-7h2"></path></svg>',
     check: '<svg viewBox="0 0 24 24"><path d="M5 12l4 4L19 7"></path></svg>',
-    gear: '<svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3"></circle><path d="M12 3v2M12 19v2M3 12h2M19 12h2M5.6 5.6l1.4 1.4M17 17l1.4 1.4M5.6 18.4L7 17M17 7l1.4-1.4"></path></svg>',
+    gear: '<svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h9M17 7h3M4 12h3M11 12h9M4 17h11M19 17h1"></path><circle cx="15" cy="7" r="2"></circle><circle cx="9" cy="12" r="2"></circle><circle cx="17" cy="17" r="2"></circle></svg>',
+    pencil: '<svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20h4L19 9l-4-4L4 16v4z"></path><path d="M13.5 6.5l4 4"></path></svg>',
     open: '<svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M14 4h6v6M20 4l-9 9M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5"></path></svg>',
   };
   const KIND = {
@@ -245,7 +261,7 @@
 
   // ---- board page ------------------------------------------------------------------
   async function boardPage() {
-    let snap, side = await sidebar(C.boardId), activityOpen = false;
+    let snap, side = await sidebar(C.boardId), activityOpen = (() => { try { const v = localStorage.getItem("tack:activity"); if (v) return v === "1"; } catch {} return matchMedia("(min-width: 1101px)").matches; })();
     const load = async () => {
       try { snap = await api(`/ui/b/${C.boardId}`); }
       catch (e) { app.innerHTML = `<div class="signin"><div>${I.pin}<h1>Board not found</h1><p>${esc(e.message)}</p></div></div>`; return; }
@@ -274,7 +290,7 @@
         </header>
         <div class="boardwrap">
           <div class="boardbody">
-            <div class="bhead"><h1>${esc(b.title)}</h1>${b.description ? `<p>${esc(b.description)}</p>` : ""}
+            <div class="bhead"><div class="titlerow"><h1 id="btitle">${esc(b.title)}</h1>${C.owner ? `<button class="btn ghost icon" id="renameBoard" aria-label="Rename board" title="Rename board">${I.pencil}</button>` : ""}</div>${b.description ? `<p>${esc(b.description)}</p>` : ""}
               ${working ? `<div class="status" style="margin-top:10px"><span class="dots"><i></i><i></i><i></i></span>${esc(working.name)} is working on this board</div>` : ""}</div>
             ${asks.length ? `<section class="sec" aria-label="Needs you"><h2>Needs you <span>${asks.length}</span></h2><div class="grid">${asks.map((t) => cardHTML(t, canRespond)).join("")}</div></section>` : ""}
             ${sections.map((s) => block(s, rest.filter((t) => t.section === s))).join("")}
@@ -289,8 +305,11 @@
       bindSidebar();
       bindCards(app, act);
       const ab = document.getElementById("actBtn");
-      ab.onclick = () => { activityOpen = !activityOpen; render(); };
-      document.getElementById("closeAct").onclick = () => { activityOpen = false; render(); };
+      const keepAct = () => { try { localStorage.setItem("tack:activity", activityOpen ? "1" : "0"); } catch {} };
+      ab.onclick = () => { activityOpen = !activityOpen; keepAct(); render(); };
+      document.getElementById("closeAct").onclick = () => { activityOpen = false; keepAct(); render(); };
+      const rb = document.getElementById("renameBoard");
+      if (rb) rb.onclick = () => inlineRename(document.getElementById("btitle"), b.title, (title) => api(`/ui/b/${C.boardId}`, { method: "PATCH", body: { title } }), render);
       const sb = document.getElementById("shareBtn");
       if (sb) sb.onclick = () => openShare({});
     };
@@ -521,8 +540,9 @@
           <div><h1>Agents</h1><p class="mut" style="margin:4px 0 0">The assistants that can tack things to your boards, and how Tack lets each one know when you respond.</p></div>
           ${agents.map((a) => `<section class="agent" aria-label="${esc(a.name)}">
             <div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap"><span class="av" style="border-radius:10px;width:36px;height:36px;box-shadow:none">${esc(initial(a.name))}</span>
-              <div style="flex:1;min-width:0"><div style="font-weight:600;font-size:15px">${esc(a.name)}</div><div class="mut" style="font-size:12.5px">Connected ${ago(a.created_at)}${a.last_seen_at ? " · last active " + ago(a.last_seen_at) : ""}</div></div>
+              <div style="flex:1;min-width:0"><div style="font-weight:600;font-size:15px" data-name="${a.id}">${esc(a.name)}</div><div class="mut" style="font-size:12.5px">Connected ${ago(a.created_at)}${a.last_seen_at ? " · last active " + ago(a.last_seen_at) : ""}</div></div>
               <span class="chip">${esc((wake[a.wake_method] || wake.checkin)[0])}</span>
+              <button class="btn" data-rename="${a.id}">Rename</button>
               ${a.id !== "primary" ? `<button class="btn" data-del="${a.id}">Disconnect</button>` : ""}</div>
             <div class="facts">
               <div class="fact"><span class="k">How it connects</span><span class="v">${a.connects_via === "api" ? "Web API" : "MCP connector"}</span><span class="d">${a.id === "primary" ? "The agent that installed Tack. It uses the install key." : "It has its own key, which you can revoke here."}</span></div>
@@ -541,6 +561,10 @@
           <div><h1 style="font-size:20px">This Tack</h1><p class="mut mono" style="margin:6px 0 0;font-size:12.5px">${esc(origin)}</p></div>
           <form method="post" action="/auth/sign-out"><button class="btn">Sign out</button></form>
         </div></div>`;
+      app.querySelectorAll("[data-rename]").forEach((b) => (b.onclick = () => {
+        const a = agents.find((x) => x.id === b.dataset.rename);
+        inlineRename(app.querySelector(`[data-name="${a.id}"]`), a.name, (name) => api(`/ui/agents/${a.id}`, { method: "PATCH", body: { name } }), render, 60);
+      }));
       app.querySelectorAll("[data-del]").forEach((b) => (b.onclick = async () => { if (b.dataset.sure) { await api(`/ui/agents/${b.dataset.del}`, { method: "DELETE" }); render(); } else { b.dataset.sure = "1"; b.textContent = "Press again to disconnect"; } }));
       app.querySelectorAll("[data-revoke]").forEach((b) => (b.onclick = async () => { await api(`/ui/shares/${b.dataset.revoke}`, { method: "DELETE" }); toast("Link revoked"); render(); }));
       const f = document.getElementById("newAgent");

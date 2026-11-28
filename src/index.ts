@@ -183,6 +183,12 @@ async function uiApi(request: Request, env: Env, url: URL): Promise<Response> {
     }
   }
   const agentDel = path.match(/^\/ui\/agents\/([a-z0-9]+)$/);
+  if (agentDel && owner && method === "PATCH") {
+    const name = String(((await request.json()) as { name?: string }).name ?? "").trim().slice(0, 60);
+    if (!name) return json({ error: "Give the agent a name" }, 400);
+    await homeStub(env).updateAgent(agentDel[1], { name });
+    return json({ ok: true });
+  }
   if (agentDel && owner && method === "DELETE") {
     await homeStub(env).deleteAgent(agentDel[1]);
     return json({ ok: true });

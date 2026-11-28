@@ -115,6 +115,8 @@ async function newTokenPair() {
 }
 
 export const PRIMARY_AGENT = "primary";
+/** The installing agent's name until it gives one, or the person renames it. */
+export const DEFAULT_AGENT_NAME = "Your agent";
 
 export class Home extends DurableObject<Env> {
   sql: SqlStorage;
@@ -178,7 +180,7 @@ export class Home extends DurableObject<Env> {
     if (existing) return existing;
     this.sql.exec(
       "INSERT INTO agents (id, name, key_hash, connects_via, wake_method, created_at) VALUES (?, ?, NULL, 'mcp', 'checkin', ?)",
-      PRIMARY_AGENT, "Your agent", now(),
+      PRIMARY_AGENT, DEFAULT_AGENT_NAME, now(),
     );
     return this.getAgent(PRIMARY_AGENT)!;
   }
