@@ -259,20 +259,26 @@ export const OPS: Record<string, Op> = {
   },
 
   connect_wakeup: {
-    description: "Tell Tack how to wake you when the person responds. method 'webhook' needs url (for example a routine's trigger address) and optionally headers your service needs. 'checkin' means you'll call read_responses on your own schedule. Returns the secret Tack signs webhooks with.",
+    description: "Tell Tack how to wake you when the person responds. method 'webhook' needs url (for example a routine's trigger address) and optionally headers your service needs. 'checkin' means you'll call read_responses on your own schedule. Returns the secret Tack signs webhooks with. To change only your name, send name alone: your wake-up and its secret stay as they are.",
     input: obj({
       name: str("Your name as the person knows you, such as Grok"),
       method: str("How to wake you", { enum: WAKE_METHODS }),
       url: str("Webhook address"),
       headers: { type: "object", description: "Extra headers to send, such as an Authorization header your service requires" },
-    }, ["method"]),
+    }),
     run: async (a, ctx) => {
       if (ctx.actor.kind !== "agent") throw bad("Only agents can set this");
+      const name = a.name === undefined ? undefined : String(a.name).trim().slice(0, 60) || undefined;
+      if (a.method === undefined) {
+        if (!name) throw bad("Send a name, a method, or both");
+        const agent = await homeStub(ctx.env).updateAgent(ctx.actor.id, { name });
+        return { agent: agent?.name, note: "Name updated. Your wake-up is unchanged." };
+      }
       if (!WAKE_METHODS.includes(a.method)) throw bad(`method must be one of: ${WAKE_METHODS.join(", ")}`);
       if (a.method === "webhook" && !/^https:\/\//.test(a.url ?? "")) throw bad("A webhook needs an https:// url");
       const secret = a.method === "webhook" ? newWebhookSecret() : null;
       const agent = await homeStub(ctx.env).updateAgent(ctx.actor.id, {
-        name: a.name === undefined ? undefined : String(a.name).trim().slice(0, 60) || undefined, wake_method: a.method, wake_url: a.method === "webhook" ? a.url : null,
+        name, wake_method: a.method, wake_url: a.method === "webhook" ? a.url : null,
         wake_headers_json: a.headers ? JSON.stringify(a.headers) : null, wake_secret: secret,
       });
       return { agent: agent?.name, method: a.method, signing_secret: secret, note: secret ? "Webhooks are signed with this secret using the Standard Webhooks format (webhook-id, webhook-timestamp, webhook-signature headers). Verifying is optional." : undefined };
