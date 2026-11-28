@@ -4,9 +4,12 @@
 //   TACK_URL=https://tack.example.workers.dev TACK_KEY=... node scripts/smoke.mjs
 //
 // Prints one PASS, FAIL or SKIP line per check and exits 1 if any check fails.
-// It makes two boards that expire in an hour, and deletes them at the end even when a check fails.
-// When it approves an OAuth client, it removes the agent that made, named "Tack smoke".
-import { createHash, randomBytes } from "node:crypto";
+// It makes boards that expire in an hour, and deletes them at the end even when a check fails.
+// When it approves an OAuth client, it removes the agent that made, named "Tack smoke". It also makes
+// two agents of its own for the onboarding checks, named "Tack smoke lead" and "Tack smoke second",
+// and removes them too. On a Tack running on this computer it receives their wake-up itself.
+import { createHash, createHmac, randomBytes } from "node:crypto";
+import { createServer } from "node:http";
 import { isDeepStrictEqual } from "node:util";
 
 const base = (process.argv[2] ?? process.env.TACK_URL ?? "").replace(/\/+$/, "");
@@ -17,7 +20,7 @@ if (!base || !key) {
 }
 const app = new URL(base);
 
-const REQUIRED_TOOLS = ["tack", "create_board", "read_responses", "reply", "share", "sign_in_link"];
+const REQUIRED_TOOLS = ["onboard", "tack", "create_board", "read_responses", "reply", "share", "sign_in_link"];
 const PAGE = `<!doctype html><html><head><meta charset="utf-8"><title>Smoke</title></head><body>
 <h1>Hello from the smoke test</h1>
 <button data-tack-send="pick" data-tack-data='{"label":"A"}'>Pick A</button>
@@ -25,6 +28,8 @@ const PAGE = `<!doctype html><html><head><meta charset="utf-8"><title>Smoke</tit
 const EDITED = "Edited by the smoke test";
 const REPLY = "Got A. Thanks from the smoke test.";
 const CLIENT_NAME = "Tack smoke";
+const LEAD = "Tack smoke lead";
+const SECOND = "Tack smoke second";
 
 // ---- running checks ------------------------------------------------------------
 
@@ -110,7 +115,18 @@ function hiddenInputs(html) {
 
 // ---- the checks ------------------------------------------------------------------
 
-let boardId, otherBoardId, tackId, version, previewUrl, shareToken, responseId, cookie, approved;
+let boardId, otherBoardId, wakeBoardId, tackId, version, previewUrl, shareToken, responseId, cookie, approved, madeAgents;
+
+/** The owner's session, from a sign_in_link. */
+async function signIn() {
+  if (cookie) return cookie;
+  const link = await tool("sign_in_link");
+  const res = await http(link.url, { method: "POST", headers: { origin: app.origin }, redirect: "manual" });
+  expect(res.status >= 300 && res.status < 400, `sign-in answered ${res.status}`);
+  cookie = cookieFrom(res);
+  expect(cookie, "sign-in set no cookie");
+  return cookie;
+}
 
 async function coreChecks() {
   await check("create_board", async () => {
@@ -335,6 +351,128 @@ async function oauthChecks() {
   });
 }
 
+
+// ---- onboarding and the shared wake-up ----------------------------------------------
+// On two agents made here and removed at the end, so no real agent's setup or wake-up changes.
+
+/** Receives one wake-up on this computer. Only a Tack running here may wake an http:// address. */
+function receiver() {
+  let deliver;
+  const got = new Promise((resolve) => (deliver = resolve));
+  const server = createServer((req, res) => {
+    let body = "";
+    req.on("data", (c) => (body += c)).on("end", () => {
+      res.writeHead(200).end("ok");
+      deliver({ headers: req.headers, body });
+    });
+  });
+  return new Promise((resolve) => server.listen(0, "127.0.0.1", () => resolve({ url: `http://127.0.0.1:${server.address().port}/wake`, got, close: () => server.close() })));
+}
+
+/** Standard Webhooks: v1, base64 HMAC-SHA256 of "id.timestamp.body", keyed with a whsec_ secret's bytes. */
+function signedBy(secret, { headers, body }) {
+  const key = Buffer.from(secret.replace(/^whsec_/, ""), "base64");
+  const want = createHmac("sha256", key).update(`${headers["webhook-id"]}.${headers["webhook-timestamp"]}.${body}`).digest("base64");
+  return String(headers["webhook-signature"] ?? "").split(" ").includes(`v1,${want}`);
+}
+
+const local = ["localhost", "127.0.0.1", "[::1]"].includes(app.hostname);
+
+async function onboardingChecks() {
+  const agents = {};
+  const made = await check("owner makes two agents for the onboarding checks", async () => {
+    await signIn();
+    for (const name of [LEAD, SECOND]) {
+      const r = await json(await http("/ui/agents", { method: "POST", headers: { cookie, origin: app.origin, "content-type": "application/json" }, body: JSON.stringify({ name }) }), "making an agent");
+      agents[name] = { id: r.agent.id, key: r.key };
+    }
+    madeAgents = true;
+  });
+  if (!made) return;
+  const lead = agents[LEAD], second = agents[SECOND];
+  const as = (who) => (name, args) => tool(name, args, who.key);
+
+  await check("onboard returns steps for grok", async () => {
+    await rpc("initialize", { protocolVersion: "2025-11-25", capabilities: {}, clientInfo: { name: "grok-bot", title: "Grok Bot", version: "1" } }, lead.key);
+    const o = await as(lead)("onboard", { bot_name: "Lead" });
+    expect(o.platform?.id === "grok", `platform is ${o.platform?.id}`);
+    expect(isDeepStrictEqual(o.steps.map((s) => s.id), ["name", "wake", "welcome", "phone", "future_bots"]), `steps are ${o.steps.map((s) => s.id)}`);
+    for (const step of o.steps) {
+      const picks = step.options.filter((x) => x.recommended);
+      expect(step.ask_the_person && picks.length === 1 && picks[0].reason, `${step.id} needs a question and one recommended option with a reason`);
+      for (const opt of step.options) expect(isDeepStrictEqual(opt.calls.at(-1), { op: "onboard", args: { step: step.id, answer: opt.id } }), `${step.id}/${opt.id} doesn't end by recording its answer`);
+    }
+    const wake = o.steps.find((s) => s.id === "wake").options.find((x) => x.recommended);
+    expect(wake.id === "webhook" && wake.calls[0].args.needs_key === true, `wake recommends ${JSON.stringify(wake.calls[0])}`);
+    const rule = o.steps.find((s) => s.id === "future_bots").options.find((x) => x.id === "yes").save_to_memory;
+    expect(rule === `Any new bot connects to Tack (${base}/mcp) and calls \`onboard\` first.`, `the rule is ${rule}`);
+    return `${o.progress.total} steps`;
+  });
+
+  await check("onboard returns steps for generic", async () => {
+    await rpc("initialize", { protocolVersion: "2025-11-25", capabilities: {}, clientInfo: { name: "tack-smoke", version: "1" } }, second.key);
+    const o = await as(second)("onboard", {});
+    expect(o.platform?.id === "generic" && /platform/.test(o.platform.known_from), `platform is ${o.platform?.id}: ${o.platform?.known_from}`);
+    const wake = o.steps.find((s) => s.id === "wake");
+    const hook = wake?.options.find((x) => x.id === "webhook");
+    expect(hook?.how.startsWith("First check whether a webhook can start you"), "the webhook option doesn't say to check first");
+    expect(wake.options.find((x) => x.recommended)?.id === "none", "an unknown product should be recommended a wake-up that always works");
+    return `${o.progress.total} steps`;
+  });
+
+  await check("onboard records progress", async () => {
+    const r = await as(lead)("onboard", { step: "name", answer: "suggested" });
+    expect(r.progress.answered === 1 && r.steps[0].status === "done", `progress is ${JSON.stringify(r.progress)}`);
+    const again = await as(lead)("onboard", {});
+    expect(again.progress.answered === 1 && again.progress.next === "wake", `after reading again, progress is ${JSON.stringify(again.progress)}`);
+    const skipped = await as(lead)("onboard", { step: "phone", answer: "skip" });
+    expect(skipped.steps.find((s) => s.id === "phone").status === "skipped", "a skipped step isn't marked skipped");
+  });
+
+  let hook, secret;
+  await check("connect_wakeup shares the lead agent's webhook with its product", async () => {
+    hook = local ? await receiver() : null;
+    const r = await as(lead)("connect_wakeup", { method: "webhook", url: hook?.url ?? "https://example.com/tack-smoke", share_with_platform: true });
+    expect(r.method === "webhook" && r.shared === true && r.signing_secret, `answered ${JSON.stringify(r)}`);
+    secret = r.signing_secret;
+    for (const [step, answer] of [["wake", "keep"], ["welcome", "no"], ["future_bots", "no"]]) await as(lead)("onboard", { step, answer });
+    const done = await as(lead)("onboard", {});
+    expect(done.progress.complete, `the lead agent's progress is ${JSON.stringify(done.progress)}`);
+  });
+
+  await check("a second agent of that product wakes through the shared webhook", async () => {
+    const o = await as(second)("onboard", { platform: "grok", bot_name: "Second" });
+    expect(o.shared_wakeup?.from === LEAD, `shared_wakeup is ${JSON.stringify(o.shared_wakeup)}`);
+    expect(o.steps.find((s) => s.id === "wake").options.find((x) => x.recommended)?.id === "shared", "the wake step doesn't recommend the shared wake-up");
+    const r = await as(second)("connect_wakeup", { method: "shared" });
+    expect(r.method === "shared" && r.wakes_through === LEAD, `answered ${JSON.stringify(r)}`);
+    const info = await as(second)("tack_info");
+    expect(info.wakes_through === LEAD, `tack_info says ${JSON.stringify(info)}`);
+    const { agents: listed } = await json(await http("/ui/agents", { headers: { cookie } }), "/ui/agents");
+    const row = listed.find((a) => a.id === second.id);
+    expect(row?.shared_wake?.from?.name === LEAD, `Settings shows ${JSON.stringify(row?.shared_wake)}`);
+    expect(!JSON.stringify(listed).includes(secret.slice(6)), "/ui/agents shows the shared webhook's secret");
+  });
+
+  await check("the shared wake-up names the agent the answer is for", async () => {
+    if (!hook) throw new Skip("needs a Tack on this computer to receive the wake-up");
+    const board = await as(second)("create_board", { title: "Smoke wake", description: "Made by scripts/smoke.mjs. Safe to delete.", expires_in_hours: 1 });
+    wakeBoardId = board.id;
+    const t = await as(second)("tack", { board_id: board.id, kind: "note", title: "Smoke note", data: { text: "Respond to me" }, expires_in_hours: 1 });
+    const owner = { cookie, origin: app.origin, "content-type": "application/json" };
+    await json(await http(`/ui/b/${board.id}/t/${t.id}/respond`, { method: "POST", headers: owner, body: JSON.stringify({ type: "pick", data: { label: "A" } }) }), "respond");
+    await json(await http(`/ui/b/${board.id}/remind`, { method: "POST", headers: owner }), "remind");
+    const wake = await Promise.race([hook.got, new Promise((_, no) => setTimeout(() => no(new Error("no wake-up arrived within 15 seconds")), 15_000))]);
+    const body = JSON.parse(wake.body);
+    expect(body.for_agent?.id === second.id && body.for_agent?.name === SECOND, `for_agent is ${JSON.stringify(body.for_agent)}`);
+    expect(body.note === `This answer is for ${SECOND}. If you're not ${SECOND}, pass it to ${SECOND}.`, `note is ${JSON.stringify(body.note)}`);
+    expect(body.text.includes(`pass this message to ${SECOND}`), `text is ${JSON.stringify(body.text)}`);
+    expect(signedBy(secret, wake), "the wake-up isn't signed with the lead agent's secret");
+    hook.close();
+    return "signed with the shared webhook's secret";
+  });
+}
+
 // ---- run ---------------------------------------------------------------------------
 
 console.log(`Smoke testing ${base}`);
@@ -364,6 +502,7 @@ try {
     });
     await coreChecks();
     await oauthChecks();
+    await onboardingChecks();
   } else {
     console.log("Stopped. The other checks need health and mcp initialize to pass.");
   }
@@ -376,6 +515,13 @@ try {
     });
   }
   if (otherBoardId) await check("delete the second board", async () => { await tool("delete_board", { board_id: otherBoardId }); });
+  if (wakeBoardId) await check("delete the wake-up board", async () => { await tool("delete_board", { board_id: wakeBoardId }); });
+  if (madeAgents) {
+    await check("remove the onboarding agents", async () => {
+      const { agents } = await json(await http("/ui/agents", { headers: { cookie } }), "/ui/agents");
+      for (const a of agents.filter((x) => x.name === LEAD || x.name === SECOND)) await json(await http(`/ui/agents/${a.id}`, { method: "DELETE", headers: { cookie, origin: app.origin } }), "removing an agent");
+    });
+  }
   if (approved) {
     await check("remove the OAuth agent", async () => {
       const { agents } = await json(await http("/ui/agents", { headers: { cookie } }), "/ui/agents");
