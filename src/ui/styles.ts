@@ -163,7 +163,7 @@ button { font: inherit; color: inherit; }
 
 /* sheet */
 .scrim { position: fixed; inset: 0; background: var(--dim); z-index: 40; display: flex; align-items: flex-start; justify-content: flex-end; padding: 60px 16px 16px; }
-.sheet { background: var(--bg); border-radius: 16px; width: min(400px, 100%); padding: 18px; box-shadow: 0 20px 60px -20px rgb(0 0 0 / .4); display: flex; flex-direction: column; gap: 14px; max-height: calc(100dvh - 80px); overflow-y: auto; }
+.sheet { background: var(--bg); border-radius: 16px; width: min(400px, 100%); padding: 18px; box-shadow: 0 0 0 1px var(--line), 0 20px 60px -20px rgb(0 0 0 / .4); display: flex; flex-direction: column; gap: 14px; max-height: calc(100dvh - 80px); overflow-y: auto; }
 .sheet h2 { margin: 0; font-size: 18px; letter-spacing: -.02em; }
 .sheet .lbl { font-size: 12.5px; font-weight: 500; color: var(--mut); margin: 0 0 6px; }
 .seg { display: grid; gap: 3px; padding: 3px; border-radius: 11px; background: var(--soft); }
