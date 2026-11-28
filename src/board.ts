@@ -1019,6 +1019,13 @@ export class Board extends DurableObject<Env> {
       return;
     }
     const agent = await homeStub(this.env).getAgent(d.agent_id);
+    // While this waited to retry, the agent stopped taking webhooks or started waiting for its key.
+    // Its responses wait the way startWake leaves them for an agent that isn't woken by webhook.
+    if (agent && agent.wake_method !== "webhook") {
+      this.sql.exec("UPDATE deliveries SET status = 'failed', last_error = 'The agent no longer takes webhooks' WHERE id = ?", deliveryId);
+      this.sql.exec("UPDATE responses SET delivery_note = ? WHERE id IN (SELECT value FROM json_each(?))", agent.wake_method === "none" ? "manual" : "checkin", JSON.stringify(ids));
+      return;
+    }
     const rows = ids.map((id) => this.responseView(id));
     const info = this.boardInfo();
     const result = agent ? await deliverWake(this.env, agent, info, rows, `${this.meta("id")}-${deliveryId}`) : { ok: false, error: "Agent no longer exists" };
