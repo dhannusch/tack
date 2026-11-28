@@ -35,7 +35,8 @@ button { font: inherit; color: inherit; }
 .btn:disabled { opacity: .4; cursor: default; }
 @media (pointer: coarse) { .btn { height: 44px; } .btn.icon { width: 44px; } }
 
-.chip { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; font-weight: 500; padding: 3px 8px; border-radius: 99px; background: var(--soft); color: var(--fg); white-space: nowrap; }
+/* One digit makes a circle, more make an even pill: the width never drops below the height. */
+.chip { display: inline-flex; align-items: center; justify-content: center; gap: 6px; height: 22px; min-width: 22px; padding: 0 7px; font-size: 12px; font-weight: 500; line-height: 1; font-variant-numeric: tabular-nums; border-radius: 99px; background: var(--soft); color: var(--fg); white-space: nowrap; }
 .chip.inv { background: var(--fg); color: var(--bg); }
 .chip.sig { background: var(--sigsoft); color: var(--sig); }
 .av { width: 28px; height: 28px; border-radius: 50%; display: grid; place-items: center; font-size: 12px; font-weight: 600; background: var(--soft); color: var(--fg); position: relative; box-shadow: 0 0 0 2px var(--bg); flex: none; }

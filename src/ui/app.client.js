@@ -155,7 +155,7 @@
       <a class="brand" href="/">${I.pin}tack</a>
       <div style="display:flex;flex-direction:column;gap:2px">
         <div class="navlabel">Boards</div>
-        ${boards.map((b) => `<a class="nav${b.id === activeId ? " on" : ""}" href="/b/${b.id}"><span class="grow">${esc(b.title)}</span>${b.needs_you ? `<span class="chip inv" style="padding:2px 7px">${b.needs_you}</span>` : b.working ? `<span class="dots" title="${esc(b.working)}"><i></i><i></i><i></i></span>` : ""}</a>`).join("")}
+        ${boards.map((b) => `<a class="nav${b.id === activeId ? " on" : ""}" href="/b/${b.id}"><span class="grow">${esc(b.title)}</span>${b.needs_you ? `<span class="chip inv">${b.needs_you}</span>` : b.working ? `<span class="dots" title="${esc(b.working)}"><i></i><i></i><i></i></span>` : ""}</a>`).join("")}
         <button class="nav" id="newBoard" style="border:0;background:none;color:var(--mut);cursor:pointer;text-align:left">${I.plus}New board</button>
       </div>
       <div style="margin-top:auto"><a class="nav" href="/settings">${I.gear}Settings</a></div>
