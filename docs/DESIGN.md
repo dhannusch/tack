@@ -75,7 +75,8 @@ The design canvas with every screen lives outside this repo (see the project not
 
 - **Header:** board title, a one-line description written by the agent (the owner can edit both, and names a board they make), presence (who is here right now, including the agent while it is working), Activity and Share.
 - **Needs you:** always first. Any tack whose card asks a question appears here with a short label such as "Pick one" or "Approve".
-- **Sections:** optional, created by the agent or the owner, for example Plans and Saved.
+- **Sections:** optional, created by the agent or the owner, for example Plans and Saved. The owner renames, reorders and deletes them from a menu on each heading, and adds one at the end of the board. Deleting a section moves its tacks to Other, with Undo.
+- **Order:** on desktop the owner drags a card within a section or into another, and a line shows where it will land. On phones, Move picks the section and the place.
 - **Cards:** a live preview of the real tack, the title, the kind, and one status line. When the agent is working on a tack, the card says what it is doing ("Grok is adding reviews") with a small animated indicator.
 - **Activity:** a collapsible side rail listing who did what and when.
 - **Phone:** one column, compact cards, the same order.
@@ -295,10 +296,11 @@ Remote MCP over Streamable HTTP at `/mcp`.
 | Tool | Purpose |
 |---|---|
 | `tack_guide` | The guide: kinds, runtime, design advice |
-| `list_boards`, `create_board`, `update_board` | Boards and their sections |
+| `list_boards`, `create_board`, `update_board` | Boards and their sections: add, order, rename and delete |
 | `tack` | Create a tack of any kind on a board (content or files, title, section, expiry, card summary or question) |
 | `update_tack` | Replace content or files, change title, section, expiry or card |
 | `edit_tack` | Find and replace inside a tack's files, for small changes that cost few tokens |
+| `move_tack` | Put a tack in a section, before another tack, or on another board, keeping its history and share links |
 | `get_tack`, `list_tacks` | Read tacks, versions and files |
 | `set_status` | Show what the agent is doing on a tack or board ("Pulling reviews") |
 | `read_responses` | Responses not yet picked up, optionally for one board or tack; marks them picked up |

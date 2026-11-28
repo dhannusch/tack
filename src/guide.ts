@@ -8,7 +8,8 @@ export const INSTRUCTIONS = `Tack is the person's private canvas. Whenever an an
 - Tacks talk back. In a page, tack.send(type, data) or a button with data-tack-send sends a response; card.ask puts the tack under "Needs you". Responses reach you through read_responses. Reply with reply so the person sees what you did.
 - tack.state is shared, saved data for a page. set_state from your side updates open pages live: a cheap way to refresh data.
 - Use edit_tack for small changes, set_status while you work on something slow, and expires_in_hours for throwaway tacks.
-- The person can rename, move and remove tacks too. If a tack isn't where you left it, get_board and list_boards show where things are now.
+- move_tack puts a tack in a section, before another tack, or on another board with to_board_id. update_board adds, orders, renames and deletes sections.
+- The person can rename, move, reorder and remove tacks, and rename, reorder and delete sections. If something isn't where you left it, get_board and list_boards show where things are now.
 - Read tack_guide once before your first tack in a conversation.`;
 
 export const GUIDE = `# Making great tacks
@@ -63,6 +64,7 @@ No-JavaScript shortcuts:
 - Live data: render from tack.state, then refresh with set_state on a schedule instead of rewriting the page.
 - Long job: set_status("Pulling prices") as you start, update the tack, then set_status(null).
 - Shared with others: share with access "respond" so friends can vote or fill things in. tack.viewer tells you who.
+- Keep a board tidy: group tacks in sections, and rename, order or delete them with update_board. move_tack with to_board_id moves a tack to another board with its history and share links, and returns its new link.
 
 ## Limits
 Files up to about 1.9 MB each (larger needs R2 storage turned on), 300 files per tack, responses up to 64 KB, state up to 1 MB per tack. Pages can call public APIs that allow browser requests; they can't keep secret keys.
