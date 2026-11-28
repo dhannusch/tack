@@ -313,6 +313,17 @@ async function oauthChecks() {
     expect(tools.some((t) => t.name === "tack"), "the tack tool is missing");
   });
 
+  // On the smoke agent, which is removed at the end, so no real agent's wake-up changes.
+  await check("connect_wakeup with needs_key asks the owner for the key", async () => {
+    const r = await tool("connect_wakeup", { method: "webhook", url: "https://example.com/tack-smoke", needs_key: true }, need(tokens?.access_token, "an access token"));
+    const link = new URL(r.link ?? "", base);
+    const id = link.searchParams.get("connect");
+    expect(r.method === "needs_key" && link.pathname === "/settings" && id, `answered ${JSON.stringify(r)}`);
+    expect(r.tell_the_person?.includes(r.link), "tell_the_person doesn't give the link");
+    const home = await json(await http("/ui/home", { headers: { cookie } }), "/ui/home");
+    expect(home.waiting?.some((a) => a.id === id), "home doesn't list the agent as waiting for its key");
+  });
+
   await check("oauth refresh rotates the refresh token", async () => {
     const old = need(tokens?.refresh_token, "a refresh token");
     const fresh = await json(await token({ grant_type: "refresh_token", refresh_token: old }), "refresh");
