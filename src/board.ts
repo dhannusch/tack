@@ -171,7 +171,7 @@ export class Board extends DurableObject<Env> {
     this.setMeta("id", input.id);
     this.setMeta("title", clip(input.title, 120) || "Untitled board");
     this.setMeta("description", input.description ? clip(input.description, 400) : null);
-    this.setMeta("sections", JSON.stringify((input.sections ?? []).map((s) => clip(s, 60)).filter(Boolean)));
+    this.setMeta("sections", JSON.stringify(sectionNames(input.sections, "sections")));
     this.setMeta("agent_id", actor.kind === "agent" ? actor.id : PRIMARY_AGENT);
     this.setMeta("created_at", String(now()));
     this.setMeta("expires_at", input.expires_in_hours ? String(expiryFrom(input.expires_in_hours)) : null);
@@ -181,16 +181,82 @@ export class Board extends DurableObject<Env> {
     return this.boardInfo();
   }
 
-  async updateBoard(patch: { title?: string; description?: string | null; sections?: string[]; expires_in_hours?: number | null; agent_id?: string }, actor: Actor) {
+  async updateBoard(patch: { title?: string; description?: string | null; expires_in_hours?: number | null; agent_id?: string } & SectionsPatch, actor: Actor) {
     this.requireBoard();
     if (patch.title !== undefined) this.setMeta("title", clip(patch.title, 120));
     if (patch.description !== undefined) this.setMeta("description", patch.description ? clip(patch.description, 400) : null);
-    if (patch.sections !== undefined) this.setMeta("sections", JSON.stringify(patch.sections.map((s) => clip(s, 60)).filter(Boolean)));
+    const deleted = this.editSections(patch, actor);
     if (patch.expires_in_hours !== undefined) this.setMeta("expires_at", patch.expires_in_hours ? String(expiryFrom(patch.expires_in_hours)) : null);
     if (patch.agent_id !== undefined) this.setMeta("agent_id", patch.agent_id);
     await this.changed(actor);
     await this.scheduleAlarm();
+    return { ...this.boardInfo(), ...(deleted.length ? { deleted_sections: deleted } : {}) };
+  }
+
+  /**
+   * Renames, then deletes, then orders sections. Each step reads the sections as they are, so
+   * sending the same change twice ends in the same place. A deleted section's tacks go to no section.
+   */
+  private editSections(patch: SectionsPatch, actor: Actor): DeletedSection[] {
+    const renames = sectionRenames(patch.rename_sections);
+    const doomed = sectionNames(patch.delete_sections, "delete_sections");
+    const order = sectionNames(patch.sections, "sections");
+    if (!renames.length && !doomed.length && patch.sections === undefined) return [];
+    const both = order.find((n) => doomed.includes(n));
+    if (both) throw bad(`"${both}" is in both sections and delete_sections`);
+    const list = this.sectionList();
+    for (const [from, to] of renames) {
+      const i = list.indexOf(from);
+      if (i < 0 && list.includes(to)) continue;
+      if (i < 0) throw notFound(`There's no section called "${from}"`);
+      if (list.includes(to)) throw bad(`There's already a section called "${to}"`);
+      list[i] = to;
+      this.sql.exec("UPDATE tacks SET section = ? WHERE section = ?", to, from);
+      this.log(actor, `renamed the section ${from} to ${to}`, null);
+    }
+    const deleted: DeletedSection[] = [];
+    for (const name of doomed) {
+      const index = list.indexOf(name);
+      if (index < 0) continue;
+      const tack_ids = this.all<{ id: string }>("SELECT id FROM tacks WHERE section = ?", name).map((r) => r.id);
+      this.sql.exec("UPDATE tacks SET section = NULL WHERE section = ?", name);
+      list.splice(index, 1);
+      deleted.push({ name, index, tack_ids });
+      this.log(actor, `deleted the section ${name}`, null);
+    }
+    let next = list;
+    if (patch.sections !== undefined) {
+      next = [...order, ...list.filter((n) => !order.includes(n))];
+      for (const n of order) if (!list.includes(n)) this.log(actor, `added the section ${n}`, null);
+      if (next.filter((n) => list.includes(n)).join("\n") !== list.join("\n")) this.log(actor, "reordered the sections", null);
+    }
+    this.setMeta("sections", JSON.stringify(next));
+    return deleted;
+  }
+
+  /** Undo for a deleted section: back in its place, with the tacks it held that are still in no section. */
+  async restoreSection(input: DeletedSection, actor: Actor) {
+    this.requireBoard();
+    const [name] = sectionNames([input?.name], "name");
+    const ids = sectionNames(input?.tack_ids ?? [], "tack_ids");
+    if (!name) throw bad("Say which section to bring back");
+    const list = this.sectionList();
+    if (!list.includes(name)) list.splice(Math.min(Math.max(0, Math.trunc(Number(input.index)) || 0), list.length), 0, name);
+    this.setMeta("sections", JSON.stringify(list));
+    this.sql.exec("UPDATE tacks SET section = ? WHERE section IS NULL AND id IN (SELECT value FROM json_each(?))", name, JSON.stringify(ids));
+    this.log(actor, `brought back the section ${name}`, null);
+    await this.changed(actor);
     return this.boardInfo();
+  }
+
+  /** The board's sections in order. Sections that only a tack still names (older boards could leave these) come last. */
+  private sectionList(): string[] {
+    const list = JSON.parse(this.meta("sections") ?? "[]") as string[];
+    const named = this.all<{ section: string }>(
+      "SELECT section FROM tacks WHERE section IS NOT NULL AND archived_at IS NULL AND (expires_at IS NULL OR expires_at > ?) GROUP BY section ORDER BY MIN(position)", now(),
+    );
+    for (const { section } of named) if (!list.includes(section)) list.push(section);
+    return list;
   }
 
   boardInfo() {
@@ -199,7 +265,7 @@ export class Board extends DurableObject<Env> {
       id: this.meta("id")!,
       title: this.meta("title")!,
       description: this.meta("description"),
-      sections: JSON.parse(this.meta("sections") ?? "[]") as string[],
+      sections: this.sectionList(),
       agent_id: this.meta("agent_id"),
       created_at: Number(this.meta("created_at")),
       expires_at: this.meta("expires_at") ? Number(this.meta("expires_at")) : null,
@@ -213,7 +279,6 @@ export class Board extends DurableObject<Env> {
     if (opts.tackId) tacks = tacks.filter((t) => t.id === opts.tackId);
     // The order the board shows them in: tacks that ask something, then each section in turn, then the rest.
     const rank = new Map(board.sections.map((name, i) => [name, i]));
-    for (const t of tacks) if (!t.card_ask_open && t.section && !rank.has(t.section)) rank.set(t.section, rank.size);
     const place = (t: TackRow) => (t.card_ask_open ? -1 : t.section ? rank.get(t.section) ?? rank.size : rank.size);
     tacks.sort((a, b) => place(a) - place(b) || a.position - b.position);
     const pending = this.all<{ tack_id: string; n: number }>("SELECT tack_id, COUNT(*) AS n FROM responses WHERE picked_up_at IS NULL GROUP BY tack_id");
@@ -240,7 +305,7 @@ export class Board extends DurableObject<Env> {
     if (!KINDS.includes(kind)) throw bad(`Unknown kind "${kind}". Use one of: ${KINDS.join(", ")}`);
     const id = randomId(10);
     const t = now();
-    const pos = (this.one<{ p: number }>("SELECT MAX(position) AS p FROM tacks")?.p ?? 0) + 1;
+    const pos = this.endPosition();
     const section = input.section ? clip(input.section, 60) : null;
     if (section) this.ensureSection(section);
     const entry = defaultEntry(kind, input);
@@ -396,21 +461,51 @@ export class Board extends DurableObject<Env> {
     return { deleted: id };
   }
 
+  /**
+   * Puts a tack in a section, at its end, or just before another tack (`before`), which also picks the
+   * section. `before: null` means the end. A new section with no `before` also means the end.
+   */
   async moveTack(id: string, to: { section?: string | null; before?: string | null }, actor: Actor) {
-    this.getTackRow(id);
-    if (to.section !== undefined) {
-      const section = to.section ? clip(to.section, 60) : null;
+    const t = this.getTackRow(id);
+    const wanted = to.section === undefined ? undefined : to.section ? clip(to.section, 60) : null;
+    if (to.before !== undefined || (wanted !== undefined && wanted !== t.section)) {
+      const spot = this.spot(id, wanted, to.before);
+      const section = spot.section === undefined ? t.section : spot.section;
       if (section) this.ensureSection(section);
-      this.sql.exec("UPDATE tacks SET section = ? WHERE id = ?", section, id);
-      this.log(actor, "moved", id, section ? `to ${section}` : "out of its section");
-    }
-    if (to.before) {
-      const b = this.one<{ position: number }>("SELECT position FROM tacks WHERE id = ?", to.before);
-      const prev = b ? this.one<{ p: number }>("SELECT MAX(position) AS p FROM tacks WHERE position < ?", b.position)?.p ?? b.position - 1 : null;
-      if (b) this.sql.exec("UPDATE tacks SET position = ? WHERE id = ?", ((prev ?? b.position - 1) + b.position) / 2, id);
+      this.sql.exec("UPDATE tacks SET section = ?, position = ? WHERE id = ?", section, spot.position, id);
+      // Reordering within a section isn't worth a line in Activity; changing section is.
+      if (section !== t.section) this.log(actor, "moved", id, section ? `to ${section}` : "out of its section");
     }
     await this.changed(actor, id);
     return this.tackInfo(id);
+  }
+
+  /** Where a tack lands: just before `before`, in that tack's section, or else at the end. */
+  private spot(id: string, section: string | null | undefined, before: string | null | undefined): { section: string | null | undefined; position: number } {
+    if (!before) return { section, position: this.endPosition() };
+    if (before === id) throw bad("A tack can't go before itself");
+    const b = this.one<{ section: string | null }>("SELECT section FROM tacks WHERE id = ? AND archived_at IS NULL", before);
+    if (!b) throw notFound("The tack to put it before isn't on this board");
+    if (section !== undefined && section !== b.section) throw bad(`That tack is in ${b.section ? `the section ${b.section}` : "no section"}, not ${section ? `the section ${section}` : "no section"}`);
+    return { section: b.section, position: this.positionBefore(before, id) };
+  }
+
+  private endPosition() {
+    return (this.one<{ p: number | null }>("SELECT MAX(position) AS p FROM tacks")?.p ?? 0) + 1;
+  }
+
+  /** Halfway between `before` and whatever precedes it. Positions are renumbered when the gap gets too fine. */
+  private positionBefore(before: string, self: string) {
+    const gap = () => {
+      const b = this.one<{ position: number }>("SELECT position FROM tacks WHERE id = ?", before)!.position;
+      return [this.one<{ p: number | null }>("SELECT MAX(position) AS p FROM tacks WHERE position < ? AND id != ?", b, self)?.p ?? b - 1, b];
+    };
+    let [prev, b] = gap();
+    if (b - prev < 1e-6) {
+      this.all<{ id: string }>("SELECT id FROM tacks ORDER BY position, rowid").forEach((r, i) => this.sql.exec("UPDATE tacks SET position = ? WHERE id = ?", i + 1, r.id));
+      [prev, b] = gap();
+    }
+    return (prev + b) / 2;
   }
 
   // ---- moving a tack to another board (see transferTack) -------------------------
@@ -443,14 +538,15 @@ export class Board extends DurableObject<Env> {
     this.sql.exec("INSERT OR IGNORE INTO blobs (hash, body, size, in_r2) VALUES (?, ?, ?, ?)", hash, body, size, body ? 0 : 1);
   }
 
-  /** Puts a moved tack at the end of this board. Its files must already be here. Importing the same tack again replaces it. */
-  async importTack(exp: TackExport, section: string | null, fromTitle: string, actor: Actor) {
+  /** Puts a moved tack on this board, where moveTack would. Its files must already be here. Importing the same tack again replaces it. */
+  async importTack(exp: TackExport, to: { section?: string | null; before?: string | null }, fromTitle: string, actor: Actor) {
     this.requireBoard();
     const t = exp.tack;
-    const sec = section ? clip(section, 60) : null;
+    const spot = this.spot(t.id, to.section === undefined ? undefined : to.section ? clip(to.section, 60) : null, to.before);
+    const sec = spot.section ?? null;
     if (sec) this.ensureSection(sec);
     for (const q of ["DELETE FROM versions WHERE tack_id = ?", "DELETE FROM state WHERE tack_id = ?", "DELETE FROM responses WHERE tack_id = ?", "DELETE FROM tacks WHERE id = ?"]) this.sql.exec(q, t.id);
-    const pos = (this.one<{ p: number }>("SELECT MAX(position) AS p FROM tacks")?.p ?? 0) + 1;
+    const pos = spot.position;
     this.sql.exec(
       `INSERT INTO tacks (id, section, position, kind, title, entry, version, data_json, status_text, status_at, status_by, card_summary, card_ask, card_ask_label,
        card_ask_open, created_by, created_at, updated_at, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
@@ -957,6 +1053,37 @@ export class Board extends DurableObject<Env> {
 
 // ---- pure helpers -------------------------------------------------------------
 
+/** Section changes an agent or the owner can make in one update_board. */
+export interface SectionsPatch {
+  sections?: string[];
+  rename_sections?: Record<string, string>;
+  delete_sections?: string[];
+}
+
+/** What Undo needs to put a deleted section back. */
+export interface DeletedSection {
+  name: string;
+  index: number;
+  tack_ids: string[];
+}
+
+function sectionNames(value: unknown, field: string): string[] {
+  if (value === undefined || value === null) return [];
+  if (!Array.isArray(value) || value.some((s) => typeof s !== "string")) throw bad(`${field} must be a list of names`);
+  return [...new Set(value.map((s: string) => clip(s, 60)).filter(Boolean))];
+}
+
+function sectionRenames(value: unknown): [string, string][] {
+  if (value === undefined || value === null) return [];
+  if (typeof value !== "object" || Array.isArray(value) || Object.values(value).some((v) => typeof v !== "string")) {
+    throw bad(`rename_sections maps each old name to a new one, such as {"Plan": "Days"}`);
+  }
+  return Object.entries(value as Record<string, string>).map(([from, to]) => {
+    if (!clip(to, 60)) throw bad(`Give the section "${from}" a new name`);
+    return [clip(from, 60), clip(to, 60)] as [string, string];
+  }).filter(([from, to]) => from !== to);
+}
+
 interface ChecklistItem {
   id: string;
   text: string;
@@ -1017,7 +1144,7 @@ export function bytesToB64(bytes: Uint8Array): string {
  * tack, then it leaves the old board, so a failure part way leaves it where it was (or on both boards)
  * and running the move again finishes it.
  */
-export async function transferTack(env: Env, fromId: string, tackId: string, toId: string, section: string | null, actor: Actor) {
+export async function transferTack(env: Env, fromId: string, tackId: string, toId: string, place: { section?: string | null; before?: string | null }, actor: Actor) {
   const from = boardStub(env, fromId);
   const to = boardStub(env, toId);
   const [src, dst] = await Promise.all([from.boardInfo(), to.boardInfo()]);
@@ -1035,7 +1162,7 @@ export async function transferTack(env: Env, fromId: string, tackId: string, toI
     await Promise.all([obj.body.pipeTo(writable), env.FILES!.put(`${toId}/${b.hash}`, readable)]);
     await to.importBlob(b.hash, null, b.size);
   }
-  const info = await to.importTack(exp, section, src.title, actor);
+  const info = await to.importTack(exp, place, src.title, actor);
   await from.dropMovedTack(tackId, dst.title, actor);
   await homeStub(env).moveTackShares(tackId, toId);
   return info;

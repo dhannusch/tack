@@ -256,6 +256,7 @@ async function uiApi(request: Request, env: Env, url: URL): Promise<Response> {
     if (action === "/remind" && method === "POST" && owner) return json(await board.remind(actor));
     if (action === "" && method === "DELETE" && owner) return json(await board.deleteBoard(actor));
     if (action === "" && method === "PATCH" && owner) return json(await board.updateBoard(await request.json(), actor));
+    if (action === "/restore" && method === "POST" && owner) return json(await board.restoreSection(await request.json(), actor));
     return json({ error: "Not found" }, 404);
   }
 
@@ -298,11 +299,13 @@ async function uiApi(request: Request, env: Env, url: URL): Promise<Response> {
     }
     case "POST /move": {
       if (!owner) break;
-      const body = await request.json() as { board_id?: string; section?: string | null };
+      const body = await request.json() as { board_id?: string; section?: string | null; before?: string | null };
       const section = typeof body.section === "string" ? body.section.trim() || null : null;
+      const before = typeof body.before === "string" ? body.before : body.before === null ? null : undefined;
       const to = body.board_id ?? boardId;
       if (!/^[a-z0-9]{1,40}$/.test(to)) return json({ error: "Pick a board to move it to" }, 400);
-      const tack = to === boardId ? await board.moveTack(tackId, { section }, actor) : await transferTack(env, boardId, tackId, to, section, actor);
+      const place = { section, before };
+      const tack = to === boardId ? await board.moveTack(tackId, place, actor) : await transferTack(env, boardId, tackId, to, place, actor);
       return json({ board_id: to, tack });
     }
   }

@@ -1,6 +1,6 @@
 import { VERSION } from "./version";
 import { type Env, HttpError, bad, boardStub, homeStub, randomId, expiryFrom, notFound, readCapped } from "./util";
-import { type Actor, KINDS, FREEFORM, bytesToB64 } from "./board";
+import { type Actor, KINDS, FREEFORM, bytesToB64, transferTack } from "./board";
 import { contentUrl } from "./content";
 import { PRIMARY_AGENT } from "./home";
 import { GUIDE } from "./guide";
@@ -104,9 +104,18 @@ export const OPS: Record<string, Op> = {
   },
 
   update_board: {
-    description: "Rename a board, change its description or sections, or set when it expires.",
-    input: obj({ board_id: boardId, title: str("New title"), description: str("New description"), sections: { type: "array", items: { type: "string" } }, expires_in_hours: expires }, ["board_id"]),
-    run: async (a, ctx) => boardStub(ctx.env, a.board_id).updateBoard({ title: a.title, description: a.description, sections: a.sections, expires_in_hours: a.expires_in_hours }, ctx.actor),
+    description: "Rename a board, change its description, or set when it expires. Also adds, orders, renames and deletes its sections. A renamed section keeps its tacks; a deleted section's tacks stay on the board under Other.",
+    input: obj({
+      board_id: boardId, title: str("New title"), description: str("New description"),
+      sections: { type: "array", items: { type: "string" }, description: "Sections in the order you want. New names are added. Sections you leave out keep their order, after these." },
+      rename_sections: { type: "object", additionalProperties: { type: "string" }, description: "Old name to new name, such as {\"Plan\": \"Days\"}" },
+      delete_sections: { type: "array", items: { type: "string" }, description: "Sections to delete" },
+      expires_in_hours: expires,
+    }, ["board_id"]),
+    run: async (a, ctx) => boardStub(ctx.env, a.board_id).updateBoard({
+      title: a.title, description: a.description, expires_in_hours: a.expires_in_hours,
+      sections: a.sections, rename_sections: a.rename_sections, delete_sections: a.delete_sections,
+    }, ctx.actor),
   },
 
   delete_board: {
@@ -165,9 +174,19 @@ export const OPS: Record<string, Op> = {
   },
 
   move_tack: {
-    description: "Move a tack to another section, or before another tack.",
-    input: obj({ board_id: boardId, tack_id: tackId, section: { type: ["string", "null"] }, before: str("Put it before this tack id") }, ["board_id", "tack_id"]),
-    run: async (a, ctx) => boardStub(ctx.env, a.board_id).moveTack(a.tack_id, { section: a.section, before: a.before }, ctx.actor),
+    description: "Move a tack to another section, before another tack, or to another board. It keeps its versions, state, responses and share links. Returns its board and link, which change when it moves boards.",
+    input: obj({
+      board_id: boardId, tack_id: tackId,
+      section: { type: ["string", "null"], description: "Section to put it in, created if new. Null for no section." },
+      before: { type: ["string", "null"], description: "Put it just before this tack, in that tack's section. Null puts it at the end." },
+      to_board_id: str("Move it to this board. Without section it lands in no section there."),
+    }, ["board_id", "tack_id"]),
+    run: async (a, ctx) => {
+      const to = a.to_board_id && a.to_board_id !== a.board_id ? String(a.to_board_id) : null;
+      const place = { section: a.section, before: a.before };
+      const info = to ? await transferTack(ctx.env, a.board_id, a.tack_id, to, place, ctx.actor) : await boardStub(ctx.env, a.board_id).moveTack(a.tack_id, place, ctx.actor);
+      return withUrl(info, ctx, to ?? a.board_id);
+    },
   },
 
   remove_tack: {
