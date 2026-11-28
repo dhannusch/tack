@@ -108,6 +108,8 @@
     x: '<svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"></path></svg>',
     more: '<svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><circle cx="5.5" cy="12" r="1.4" fill="currentColor" stroke="none"></circle><circle cx="12" cy="12" r="1.4" fill="currentColor" stroke="none"></circle><circle cx="18.5" cy="12" r="1.4" fill="currentColor" stroke="none"></circle></svg>',
     move: '<svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12h12M12 7l5 5-5 5M20 5v14"></path></svg>',
+    up: '<svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 19V5M6 11l6-6 6 6"></path></svg>',
+    down: '<svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M6 13l6 6 6-6"></path></svg>',
   };
   const KIND = {
     page: ["Page", '<rect x="4" y="4" width="16" height="16" rx="3"></rect><path d="M8 9h8M8 13h8M8 17h5"></path>'],
@@ -215,10 +217,33 @@
     };
   }
 
+  // Names a new section at the end of the board, or renames one. A renamed section keeps its tacks.
+  function sectionSheet(board, current, onSaved) {
+    const { scrim, close } = openSheet({ center: true });
+    const what = current ? "Rename section" : "New section";
+    scrim.innerHTML = `<form class="sheet" role="dialog" aria-label="${what}">${sheetHead(what)}
+      <div><label class="lbl" for="sectionName">Name</label><input class="field" id="sectionName" maxlength="60" placeholder="Plans" autocomplete="off" value="${esc(current || "")}"></div>
+      <div class="sheetfoot"><button type="button" class="btn" data-close>Cancel</button><button class="btn primary" type="submit">${current ? "Rename" : "Add section"}</button></div></form>`;
+    const input = scrim.querySelector("#sectionName"), submit = scrim.querySelector("[type=submit]");
+    input.focus(); input.select();
+    scrim.querySelector("form").onsubmit = async (e) => {
+      e.preventDefault();
+      const name = input.value.trim();
+      if (!name) { toast("Give the section a name"); input.focus(); return; }
+      if (name === current) { close(); return; }
+      if (board.sections.includes(name)) { toast(`There's already a section called “${name}”`); input.focus(); return; }
+      submit.disabled = true;
+      try {
+        await api(`/ui/b/${board.id}`, { method: "PATCH", body: current ? { rename_sections: { [current]: name } } : { sections: [...board.sections, name] } });
+        close(); toast(current ? "Renamed" : "Section added"); onSaved(name);
+      } catch (err) { submit.disabled = false; toast(err.message); }
+    };
+  }
+
   // ---- menus ---------------------------------------------------------------------
   // A short list of actions under a button. Escape, a click elsewhere or picking one closes it.
   let closeMenu = null;
-  function openMenu(btn, items) {
+  function openMenu(btn, items, { align = "end" } = {}) {
     const wasOpen = closeMenu && closeMenu.btn === btn;
     if (closeMenu) closeMenu();
     if (wasOpen) return;
@@ -228,12 +253,14 @@
       ? `<a role="menuitem" href="${esc(it.href)}" target="_blank" rel="noopener" data-i="${i}">${it.icon}${esc(it.label)}</a>`
       : `<button role="menuitem" type="button" data-i="${i}"${it.danger ? ' class="danger"' : ""}>${it.icon}${esc(it.label)}</button>`).join("");
     document.body.appendChild(m);
-    // It follows its button when the page scrolls, and goes away with it.
+    // It follows its button when the page scrolls, and goes away with it. It lines up with the button's
+    // right edge, or its left edge with align "start", and stays on screen.
     const place = () => {
       if (!document.body.contains(btn)) { close(); return; }
       const r = btn.getBoundingClientRect();
+      const left = align === "start" ? r.left : r.right - m.offsetWidth;
       m.style.top = `${Math.min(r.bottom + 6, innerHeight - m.offsetHeight - 8)}px`;
-      m.style.right = `${Math.max(8, innerWidth - r.right)}px`;
+      m.style.left = `${Math.min(Math.max(8, left), innerWidth - m.offsetWidth - 8)}px`;
     };
     const outside = (e) => { if (!m.contains(e.target) && !btn.contains(e.target)) close(); };
     const key = (e) => {
@@ -283,29 +310,43 @@
     };
   }
 
-  // Another section of this board, or another board. Moving to another board keeps the tack's history.
+  // Another section of this board, or another board, and where in it. Moving to another board keeps the tack's history.
   function moveTack(boardId, tack, onDone) {
     const { scrim, close } = openSheet({ center: true });
     scrim.innerHTML = `<form class="sheet" role="dialog" aria-label="Move tack">${sheetHead("Move tack", esc(tack.title))}
       <div><label class="lbl" for="moveBoard">Board</label><select class="field" id="moveBoard" disabled><option>Loading…</option></select></div>
       <div><label class="lbl" for="moveSection">Section</label><select class="field" id="moveSection" disabled></select>
         <input class="field" id="newSection" placeholder="Name the new section" aria-label="New section name" maxlength="60" autocomplete="off" hidden style="margin-top:8px"></div>
+      <div id="placeWrap" hidden><label class="lbl" for="movePlace">Place</label><select class="field" id="movePlace"></select></div>
       <div class="sheetfoot"><button type="button" class="btn" data-close>Cancel</button><button class="btn primary" type="submit" disabled>Move</button></div></form>`;
     const boardSel = scrim.querySelector("#moveBoard"), secSel = scrim.querySelector("#moveSection"), newSec = scrim.querySelector("#newSection"), submit = scrim.querySelector("[type=submit]");
-    let boards = [];
+    const placeWrap = scrim.querySelector("#placeWrap"), placeSel = scrim.querySelector("#movePlace");
+    let boards = [], target = null, places = [], start = 0;
+    const pickedSection = () => (secSel.selectedOptions[0].hasAttribute("data-new") ? newSec.value.trim() || null : secSel.value || null);
+    // "At the top", then "After" each tack the section shows, so the last choice is the end.
+    const fillPlaces = () => {
+      const sec = secSel.selectedOptions[0].hasAttribute("data-new") ? undefined : secSel.value || null;
+      const shown = sec === undefined ? [] : target.tacks.filter((t) => (t.section || null) === sec && !(t.card && t.card.ask));
+      const others = shown.filter((t) => t.id !== tack.id);
+      places = [{ label: "At the top", before: others[0] ? others[0].id : null }, ...others.map((t, i) => ({ label: `After “${t.title}”`, before: others[i + 1] ? others[i + 1].id : null }))];
+      const here = boardSel.value === boardId && sec === (tack.section || null) ? shown.findIndex((t) => t.id === tack.id) : -1;
+      start = here >= 0 ? here : places.length - 1;
+      placeSel.innerHTML = places.map((p, i) => `<option value="${i}"${i === start ? " selected" : ""}>${esc(p.label)}</option>`).join("");
+      placeWrap.hidden = !others.length;
+    };
     const loadSections = async () => {
       secSel.disabled = submit.disabled = true;
       try {
-        const snap = await api(`/ui/b/${boardSel.value}`);
-        const sections = [...new Set([...(snap.board.sections || []), ...snap.tacks.map((t) => t.section).filter(Boolean)])];
+        target = await api(`/ui/b/${boardSel.value}`);
         const current = boardSel.value === boardId ? tack.section : null;
-        secSel.innerHTML = `<option value="">No section</option>${sections.map((x) => `<option${x === current ? " selected" : ""}>${esc(x)}</option>`).join("")}<option value="" data-new>New section…</option>`;
+        secSel.innerHTML = `<option value="">No section</option>${(target.board.sections || []).map((x) => `<option${x === current ? " selected" : ""}>${esc(x)}</option>`).join("")}<option value="" data-new>New section…</option>`;
         newSec.hidden = true;
+        fillPlaces();
         secSel.disabled = submit.disabled = false;
       } catch (err) { toast(err.message); }
     };
     boardSel.onchange = loadSections;
-    secSel.onchange = () => { newSec.hidden = !secSel.selectedOptions[0].hasAttribute("data-new"); if (!newSec.hidden) newSec.focus(); };
+    secSel.onchange = () => { newSec.hidden = !secSel.selectedOptions[0].hasAttribute("data-new"); fillPlaces(); if (!newSec.hidden) newSec.focus(); };
     api("/ui/home").then(async (home) => {
       boards = home.boards;
       boardSel.innerHTML = boards.map((b) => `<option value="${esc(b.id)}"${b.id === boardId ? " selected" : ""}>${esc(b.title)}${b.id === boardId ? " (this board)" : ""}</option>`).join("");
@@ -315,15 +356,15 @@
     }).catch((err) => toast(err.message));
     scrim.querySelector("form").onsubmit = async (e) => {
       e.preventDefault();
-      const to = boardSel.value;
-      const section = secSel.selectedOptions[0].hasAttribute("data-new") ? newSec.value.trim() || null : secSel.value || null;
-      if (to === boardId && section === (tack.section || null)) { close(); return; }
+      const to = boardSel.value, section = pickedSection(), place = Number(placeSel.value);
+      const sameSection = to === boardId && section === (tack.section || null);
+      if (sameSection && (placeWrap.hidden || place === start)) { close(); return; }
       submit.disabled = true;
       try {
-        const res = await api(`/ui/b/${boardId}/t/${tack.id}/move`, { method: "POST", body: { board_id: to, section } });
+        const res = await api(`/ui/b/${boardId}/t/${tack.id}/move`, { method: "POST", body: { board_id: to, section, before: placeWrap.hidden ? undefined : places[place].before } });
         close();
         const where = to !== boardId ? (boards.find((b) => b.id === to) || {}).title : section;
-        if (onDone) onDone(res, where ? `Moved to ${where}` : "Moved out of its section");
+        if (onDone) onDone(res, sameSection ? "Moved" : where ? `Moved to ${where}` : "Moved out of its section");
       } catch (err) { submit.disabled = false; toast(err.message); }
     };
   }
@@ -458,9 +499,14 @@
   const BARE_VERBS = new Set(["renamed", "removed", "archived", "restored", "updated", "changed", "edited", "moved", "responded on", "replied on"]);
   async function boardPage() {
     let snap, side = "", activityOpen = wide() && (() => { try { const v = localStorage.getItem("tack:activity"); if (v) return v === "1"; } catch {} return true; })();
+    let drag = null, stale = false; // a card being dragged, and whether the board changed meanwhile
     const load = async () => {
-      try { [snap, side] = await Promise.all([api(`/ui/b/${C.boardId}`), sidebar(C.boardId)]); }
+      let next;
+      try { next = await Promise.all([api(`/ui/b/${C.boardId}`), sidebar(C.boardId)]); }
       catch (e) { app.innerHTML = `<div class="signin"><div>${I.pin}<h1>Board not found</h1><p>${esc(e.message)}</p></div></div>`; return; }
+      [snap, side] = next;
+      // Redrawing mid-drag would drop the card out from under the pointer, so it waits for the drop.
+      if (drag) { stale = true; return; }
       render();
     };
     const act = async (tackId, action) => {
@@ -473,10 +519,19 @@
       const canRespond = snap.me.can_respond;
       const asks = snap.tacks.filter((t) => t.card && t.card.ask);
       const rest = snap.tacks.filter((t) => !(t.card && t.card.ask));
-      const sections = [...new Set([...(b.sections || []), ...rest.map((t) => t.section).filter(Boolean)])];
+      const sections = b.sections || [];
       const unsectioned = rest.filter((t) => !t.section);
-      const block = (title, list) => list.length ? `<section class="sec" aria-label="${esc(title)}"><h2>${esc(title)} <span>${list.length}</span></h2><div class="grid">${list.map((t) => cardHTML(t, canRespond)).join("")}</div></section>` : "";
+      // The owner sees empty sections, to fill or tidy them. "Other" (name null) appears empty only while a card is dragged.
+      const block = (title, list, name) => {
+        if (!list.length && !(C.owner && (name !== null || sections.length))) return "";
+        const more = C.owner && name !== null ? `<button class="btn ghost icon secmore" data-secmore="${esc(name)}" aria-label="More for ${esc(title)}" aria-haspopup="menu" aria-expanded="false">${I.more}</button>` : "";
+        const asking = name === null ? 0 : asks.filter((t) => t.section === name).length;
+        return `<section class="sec${list.length || name !== null ? "" : " dragonly"}" aria-label="${esc(title)}"${C.owner ? ` data-section="${esc(name ?? "")}"` : ""}>
+          <div class="sechead"><h2>${esc(title)}${list.length ? ` <span>${list.length}</span>` : ""}</h2>${more}</div>
+          ${list.length ? `<div class="grid">${list.map((t) => cardHTML(t, canRespond)).join("")}</div>` : `<div class="dropzone">${asking ? `${plural(asking, "tack", "tacks")} under Needs you` : "No tacks here yet"}</div>`}</section>`;
+      };
       const working = snap.presence && snap.presence.agent;
+      const keep = focusKey(document.activeElement);
       app.innerHTML = `<div class="app">${side}<div class="main">
         <header class="top">
           <div class="crumb">${C.owner ? `<a href="/">Boards</a><span aria-hidden="true">/</span>` : `${I.pin}`}<b>${esc(b.title)}</b></div>
@@ -488,16 +543,19 @@
           <div class="boardbody">
             <div class="bhead"><div class="titlerow"><h1>${esc(b.title)}</h1>${C.owner ? `<button class="btn ghost icon" id="editBoard" aria-label="Edit board" title="Edit board">${I.pencil}</button><button class="btn ghost icon" id="deleteBoard" aria-label="Delete board" title="Delete board">${I.trash}</button>` : ""}</div>${b.description ? `<p>${esc(b.description)}</p>` : ""}
               ${working ? `<div class="status" style="margin-top:10px"><span class="dots"><i></i><i></i><i></i></span>${esc(working.name)} is working on this board</div>` : ""}</div>
-            ${asks.length ? `<section class="sec" aria-label="Needs you"><h2>Needs you <span>${asks.length}</span></h2><div class="grid">${asks.map((t) => cardHTML(t, canRespond)).join("")}</div></section>` : ""}
-            ${sections.map((s) => block(s, rest.filter((t) => t.section === s))).join("")}
-            ${block(sections.length ? "Other" : "Tacks", unsectioned)}
-            ${snap.tacks.length ? "" : `<div class="empty">${I.pin}<h2>Nothing tacked here yet</h2><p>Ask your agent to tack something to “${esc(b.title)}”.</p></div>`}
+            ${asks.length ? `<section class="sec" aria-label="Needs you"><div class="sechead"><h2>Needs you <span>${asks.length}</span></h2></div><div class="grid">${asks.map((t) => cardHTML(t, canRespond)).join("")}</div></section>` : ""}
+            ${sections.map((s) => block(s, rest.filter((t) => t.section === s), s)).join("")}
+            ${block(sections.length ? "Other" : "Tacks", unsectioned, null)}
+            ${snap.tacks.length || (C.owner && sections.length) ? "" : `<div class="empty">${I.pin}<h2>Nothing tacked here yet</h2><p>Ask your agent to tack something to “${esc(b.title)}”.</p></div>`}
+            ${C.owner ? `<div><button class="btn ghost addsec" id="addSection">${I.plus}Add section</button></div>` : ""}
           </div>
           <aside class="activity${activityOpen ? " open" : ""}" aria-label="Activity" ${activityOpen ? "" : ""}>
             <div style="display:flex;justify-content:space-between;align-items:center"><h2>Activity</h2><button class="btn ghost icon" id="closeAct" aria-label="Close activity">✕</button></div>
             ${snap.activity.map((a) => `<div class="ev"><span class="av" style="box-shadow:none">${esc(initial(a.actor))}</span><div><div><b style="font-weight:500">${esc(a.actor)}</b> ${activityText(a)}</div><div class="when">${ago(a.created_at)}</div></div></div>`).join("") || `<p class="mut" style="font-size:13px">Nothing yet.</p>`}
           </aside>
         </div></div></div>`;
+      const refocus = keep && app.querySelector(keep);
+      if (refocus) refocus.focus({ preventScroll: true });
       bindSidebar();
       bindCards(app, act);
       app.querySelectorAll("[data-more]").forEach((btn) => (btn.onclick = (e) => {
@@ -524,6 +582,45 @@
       if (eb) eb.onclick = () => boardSheet(b, load);
       const sb = document.getElementById("shareBtn");
       if (sb) sb.onclick = () => openShare({});
+      const as = document.getElementById("addSection");
+      if (as) as.onclick = () => sectionSheet(b, null, (name) => load().then(() => focusSection(name)));
+      app.querySelectorAll("[data-secmore]").forEach((btn) => (btn.onclick = () => {
+        const name = btn.dataset.secmore, i = sections.indexOf(name);
+        openMenu(btn, [
+          { label: "Rename", icon: I.pencil, run: () => sectionSheet(b, name, (to) => load().then(() => focusSection(to))) },
+          ...(i > 0 ? [{ label: "Move up", icon: I.up, run: () => moveSection(name, -1) }] : []),
+          ...(i < sections.length - 1 ? [{ label: "Move down", icon: I.down, run: () => moveSection(name, 1) }] : []),
+          { label: "Delete", icon: I.trash, danger: true, run: () => deleteSection(name) },
+        ], { align: "start" });
+      }));
+    };
+    // A redraw (often a live update) puts keyboard focus back on the same control.
+    const focusKey = (el) => {
+      if (!el || !app.contains(el)) return null;
+      if (el.dataset.secmore !== undefined) return `[data-secmore="${CSS.escape(el.dataset.secmore)}"]`;
+      if (el.matches(".card[data-id]")) return `.card[data-id="${CSS.escape(el.dataset.id)}"]`;
+      return el.id ? `#${CSS.escape(el.id)}` : null;
+    };
+    // After a section changes, keyboard focus stays with it.
+    const focusSection = (name) => { const el = app.querySelector(`[data-secmore="${CSS.escape(name)}"]`); if (el) el.focus(); };
+    const moveSection = async (name, by) => {
+      const list = snap.board.sections.filter((s) => s !== name);
+      list.splice(snap.board.sections.indexOf(name) + by, 0, name);
+      try { await api(`/ui/b/${C.boardId}`, { method: "PATCH", body: { sections: list } }); await load(); focusSection(name); }
+      catch (e) { toast(e.message); }
+    };
+    // Its tacks stay on the board, in no section. Undo puts the section back where it was, with them in it.
+    const deleteSection = async (name) => {
+      const others = snap.board.sections.length > 1, had = snap.tacks.some((t) => t.section === name);
+      let gone;
+      try { gone = ((await api(`/ui/b/${C.boardId}`, { method: "PATCH", body: { delete_sections: [name] } })).deleted_sections || [])[0]; }
+      catch (e) { toast(e.message); return; }
+      await load();
+      if (!gone) return;
+      toast(`Deleted “${name}”${had && others ? ". Its tacks are in Other" : ""}`, { label: "Undo", run: async () => {
+        try { await api(`/ui/b/${C.boardId}/restore`, { method: "POST", body: gone }); toast("Brought back"); await load(); focusSection(name); }
+        catch (e) { toast(e.message); }
+      } });
     };
     // "Grok tacked a page · Itinerary", "You moved Packing to Plan", "You checked off Passport · Packing".
     const activityText = (a) => {
@@ -532,6 +629,92 @@
       if (BARE_VERBS.has(a.verb)) return esc(a.verb) + " " + esc(a.tack_title || "a tack") + moved;
       return esc(a.verb) + (a.tack_title ? " · " + esc(a.tack_title) : "") + moved;
     };
+    // ---- dragging a card to a new place (owner, mouse or pen; phones and keyboards use Move) ----
+    // The card stays put, faded, while a label follows the pointer and a line marks where it will land.
+    const dropAt = () => {
+      const sec = document.elementFromPoint(drag.x, drag.y)?.closest(".sec[data-section]");
+      if (!sec) return null;
+      const cards = [...sec.querySelectorAll(".card")], grid = sec.querySelector(".grid");
+      const oneColumn = !!grid && getComputedStyle(grid).gridTemplateColumns.split(" ").length === 1;
+      // Reading order: the first card the pointer is above, or before the middle of, comes next.
+      const next = cards.find((c) => {
+        const r = c.getBoundingClientRect();
+        return oneColumn ? drag.y < r.top + r.height / 2 : drag.y < r.top || (drag.y <= r.bottom && drag.x < r.left + r.width / 2);
+      }) || null;
+      const i = next ? cards.indexOf(next) : cards.length, self = cards.indexOf(drag.card);
+      if (self >= 0 && (i === self || i === self + 1)) return null;
+      return { sec, cards, next, oneColumn, section: sec.dataset.section || null, before: next ? next.dataset.id : null };
+    };
+    const track = () => {
+      drag.ghost.style.transform = `translate(${drag.x + 14}px, ${drag.y + 12}px)`;
+      const to = (drag.to = dropAt());
+      app.querySelectorAll(".dropzone.over").forEach((z) => z.classList.remove("over"));
+      drag.line.hidden = !to || !to.cards.length;
+      if (!to) return;
+      if (!to.cards.length) { to.sec.querySelector(".dropzone").classList.add("over"); return; }
+      const ref = (to.next || to.cards[to.cards.length - 1]).getBoundingClientRect(), gap = 7;
+      drag.line.className = "dropline" + (to.oneColumn ? " across" : "");
+      Object.assign(drag.line.style, to.oneColumn
+        ? { left: `${ref.left}px`, width: `${ref.width}px`, height: "", top: `${(to.next ? ref.top - gap : ref.bottom + gap) - 1.5}px` }
+        : { top: `${ref.top}px`, height: `${ref.height}px`, width: "", left: `${(to.next ? ref.left - gap : ref.right + gap) - 1.5}px` });
+    };
+    // Near the top or bottom edge, the page scrolls so any section can be reached.
+    const scrollLoop = () => {
+      const edge = 80, y = drag.y, v = y < edge ? -(edge - y) / 4 : y > innerHeight - edge ? (y - innerHeight + edge) / 4 : 0;
+      if (v) { scrollBy(0, v); track(); }
+      drag.raf = requestAnimationFrame(scrollLoop);
+    };
+    const endDrag = async (drop) => {
+      const d = drag;
+      drag = null;
+      cancelAnimationFrame(d.raf);
+      d.ghost.remove(); d.line.remove(); d.card.classList.remove("dragging");
+      document.body.classList.remove("is-dragging");
+      app.querySelectorAll(".dropzone.over").forEach((z) => z.classList.remove("over"));
+      removeEventListener("keydown", d.onKey, true);
+      // The click that ends a drag mustn't open the tack.
+      const eat = (e) => { e.stopPropagation(); e.preventDefault(); };
+      addEventListener("click", eat, true);
+      setTimeout(() => removeEventListener("click", eat, true));
+      const to = drop && d.to;
+      if (!to) { if (stale) { stale = false; render(); } return; }
+      const grid = to.sec.querySelector(".grid");
+      if (grid) grid.insertBefore(d.card, to.next);
+      try {
+        await api(`/ui/b/${C.boardId}/t/${d.id}/move`, { method: "POST", body: { section: to.section, before: to.before } });
+        if (to.section !== d.from) toast(to.section ? `Moved to ${to.section}` : "Moved out of its section");
+      } catch (e) { toast(e.message); }
+      stale = false;
+      await load();
+    };
+    app.addEventListener("pointerdown", (e) => {
+      const card = C.owner && e.pointerType !== "touch" && e.button === 0 && e.target.closest(".sec[data-section] .card");
+      if (!card || drag || e.target.closest("button,a,input,select,textarea")) return;
+      const x0 = e.clientX, y0 = e.clientY;
+      const move = (ev) => {
+        if (!drag) {
+          if (Math.hypot(ev.clientX - x0, ev.clientY - y0) < 6) return;
+          const t = snap.tacks.find((x) => x.id === card.dataset.id);
+          const ghost = Object.assign(document.createElement("div"), { className: "dragghost", textContent: t ? t.title : "" });
+          const line = Object.assign(document.createElement("div"), { className: "dropline", hidden: true });
+          const onKey = (k) => { if (k.key === "Escape") { k.preventDefault(); k.stopPropagation(); stop(); endDrag(false); } };
+          document.body.append(ghost, line);
+          drag = { card, id: card.dataset.id, from: card.closest(".sec").dataset.section || null, ghost, line, onKey, x: ev.clientX, y: ev.clientY, to: null, raf: 0 };
+          card.classList.add("dragging");
+          document.body.classList.add("is-dragging");
+          getSelection().removeAllRanges();
+          addEventListener("keydown", onKey, true);
+          scrollLoop();
+        }
+        drag.x = ev.clientX; drag.y = ev.clientY;
+        track();
+      };
+      const stop = () => { removeEventListener("pointermove", move); removeEventListener("pointerup", up); removeEventListener("pointercancel", cancel); };
+      const up = () => { stop(); if (drag) endDrag(true); };
+      const cancel = () => { stop(); if (drag) endDrag(false); };
+      addEventListener("pointermove", move); addEventListener("pointerup", up); addEventListener("pointercancel", cancel);
+    });
+
     await load();
     const refresh = debounce(load, 250);
     live((m) => {

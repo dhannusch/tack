@@ -68,8 +68,25 @@ button { font: inherit; color: inherit; }
 .boardbody { flex: 1; min-width: 0; padding: 28px 28px 64px; display: flex; flex-direction: column; gap: 30px; }
 .bhead h1 { margin: 0; font-size: 30px; line-height: 1.15; font-weight: 600; letter-spacing: -.025em; text-wrap: balance; }
 .bhead p { margin: 6px 0 0; color: var(--mut); font-size: 15px; max-width: 62ch; }
-.sec h2 { display: flex; align-items: baseline; gap: 8px; margin: 0 0 10px; font-size: 13px; font-weight: 600; }
+.sechead { display: flex; align-items: center; gap: 2px; min-height: 28px; margin: 0 0 8px; }
+.sec h2 { display: flex; align-items: baseline; gap: 8px; margin: 0; font-size: 13px; font-weight: 600; min-width: 0; }
 .sec h2 span { font-weight: 400; color: var(--mut); }
+.btn.secmore { width: 28px; height: 28px; border-radius: 8px; color: var(--mut); }
+.btn.secmore:hover, .btn.secmore[aria-expanded="true"] { color: var(--fg); background: var(--soft); }
+@media (pointer: coarse) { .btn.secmore { width: 44px; height: 44px; margin: -8px -6px; } }
+.dropzone { min-height: 76px; display: grid; place-items: center; border: 1px dashed var(--line); border-radius: 14px; color: var(--mut); font-size: 13px; transition: border-color .15s, color .15s; }
+.dropzone.over { border-color: var(--fg); color: var(--fg); }
+.sec.dragonly { display: none; }
+.is-dragging .sec.dragonly { display: block; }
+.btn.addsec { color: var(--mut); margin-left: -12px; }
+.btn.addsec:hover { color: var(--fg); background: var(--soft); }
+.card.dragging { opacity: .4; }
+.is-dragging, .is-dragging * { cursor: grabbing !important; user-select: none; }
+.is-dragging .card:hover { transform: none; box-shadow: inset 0 0 0 1px var(--line); }
+.is-dragging .cardmore { opacity: 0; }
+.dragghost { position: fixed; left: 0; top: 0; z-index: 50; pointer-events: none; max-width: 240px; padding: 7px 12px; border-radius: 10px; background: var(--fg); color: var(--bg); font-size: 13px; font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; box-shadow: 0 12px 32px -12px rgb(0 0 0 / .45); }
+.dropline { position: fixed; z-index: 4; pointer-events: none; width: 3px; border-radius: 2px; background: var(--fg); }
+.dropline.across { height: 3px; }
 .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 260px), 1fr)); gap: 14px; }
 .card { background: var(--surf); border-radius: 14px; box-shadow: inset 0 0 0 1px var(--line); padding: 14px; display: flex; flex-direction: column; gap: 12px; min-width: 0; transition: box-shadow .16s ease, transform .18s var(--ease); cursor: pointer; position: relative; }
 .card:hover { box-shadow: inset 0 0 0 1px var(--fg); transform: translateY(-1px); }
