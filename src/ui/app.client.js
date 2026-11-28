@@ -123,7 +123,8 @@
     poll: ["Poll", '<path d="M4 20V10M10 20V4M16 20v-7M21 20H3"></path>'],
     link: ["Link", '<path d="M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1 1"></path><path d="M14 10a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1-1"></path>'],
   };
-  const kindLabel = (k) => `<span class="kind"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true">${(KIND[k] || KIND.page)[1]}</svg>${(KIND[k] || KIND.page)[0]}</span>`;
+  // With `by`, the bot that made it, when several bots share one connection: "Page · by Scout".
+  const kindLabel = (k, by) => `<span class="kind"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true">${(KIND[k] || KIND.page)[1]}</svg>${(KIND[k] || KIND.page)[0]}${by ? ` · by ${esc(by)}` : ""}</span>`;
   const freeform = (k) => ["page", "app", "doc", "deck", "file"].includes(k);
 
   // ---- live connection ---------------------------------------------------------
@@ -510,7 +511,7 @@
       <div><h3>${esc(t.title)}</h3>${ask ? `<p class="sum">${esc(t.card.ask)}</p>` : t.card && t.card.summary ? `<p class="sum">${esc(t.card.summary)}</p>` : ""}</div>
       ${freeform(t.kind) ? "" : nativeCard(t, canRespond)}
       ${status}
-      <div class="foot">${kindLabel(t.kind)}${footRight}</div>
+      <div class="foot">${kindLabel(t.kind, t.bot)}${footRight}</div>
     </article>`;
   }
 

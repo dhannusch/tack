@@ -51,6 +51,10 @@ const files = {
 
 const WAKE_METHODS = ["webhook", "checkin", "none", "shared"];
 
+const bot = str("Your own name, when several of your bots share this connection, such as Scout. The person sees \"by Scout\", and wake-ups about it say they're for Scout.");
+/** A bot's name stands in for the agent's on what it makes: "Scout tacked a page". */
+const asBot = (actor: Actor, name: unknown): Actor => (cleanName(name) ? { ...actor, name: cleanName(name)! } : actor);
+
 /** What onboard returns: the platform, the person's progress, and every step with its options and calls. */
 function onboardingGuide(agent: Agent, agents: Agent[], ctx: OpContext, bot: string | null, saidPlatform: boolean) {
   const platform = PLATFORMS[agent.platform ?? "generic"] ?? PLATFORMS.generic;
@@ -156,10 +160,11 @@ export const OPS: Record<string, Op> = {
       description: str("One line on what the board is for"),
       sections: { type: "array", items: { type: "string" }, description: "Optional section names, in order" },
       expires_in_hours: expires,
+      bot,
     }, ["title"]),
     run: async (a, ctx) => {
       const id = randomId(8);
-      const info = await boardStub(ctx.env, id).createBoard({ id, title: a.title, description: a.description, sections: a.sections, expires_in_hours: a.expires_in_hours }, ctx.actor);
+      const info = await boardStub(ctx.env, id).createBoard({ id, title: a.title, description: a.description, sections: a.sections, expires_in_hours: a.expires_in_hours, bot: cleanName(a.bot) }, asBot(ctx.actor, a.bot));
       return { ...info, url: urls(ctx.origin, id) };
     },
   },
@@ -212,8 +217,9 @@ export const OPS: Record<string, Op> = {
       section: str("Section to put it in. Created if new."),
       card,
       expires_in_hours: expires,
+      bot,
     }, ["board_id", "kind", "title"]),
-    run: async (a, ctx) => withUrl(await boardStub(ctx.env, a.board_id).createTack(a, ctx.actor), ctx, a.board_id),
+    run: async (a, ctx) => withUrl(await boardStub(ctx.env, a.board_id).createTack({ ...a, bot: cleanName(a.bot) }, asBot(ctx.actor, a.bot)), ctx, a.board_id),
   },
 
   update_tack: {
@@ -332,7 +338,7 @@ export const OPS: Record<string, Op> = {
 
   import_file: {
     description: "Fetch a file from a public URL (a PDF, image, video, audio or anything else) and tack it to a board.",
-    input: obj({ board_id: boardId, url: str("https:// address of the file"), title: str("Title for the card"), section: str("Section"), card, expires_in_hours: expires }, ["board_id", "url"]),
+    input: obj({ board_id: boardId, url: str("https:// address of the file"), title: str("Title for the card"), section: str("Section"), card, expires_in_hours: expires, bot }, ["board_id", "url"]),
     run: async (a, ctx) => {
       const u = new URL(a.url);
       if (u.protocol !== "https:" && u.protocol !== "http:") throw bad("Only http and https addresses");
@@ -343,7 +349,7 @@ export const OPS: Record<string, Op> = {
       if (!bytes) throw bad(`That file is over the ${(max / 1e6).toFixed(1)} MB limit${ctx.env.FILES ? "" : " (turn on R2 for larger files)"}`);
       const type = res.headers.get("content-type") ?? undefined;
       const name = decodeURIComponent(u.pathname.split("/").pop() || "file").replace(/[^\w.\- ]+/g, "_") || "file";
-      const info = await boardStub(ctx.env, a.board_id).createFileTack({ title: a.title ?? name, filename: name, bytes: bytes.buffer, type, section: a.section, card: a.card, expires_in_hours: a.expires_in_hours }, ctx.actor);
+      const info = await boardStub(ctx.env, a.board_id).createFileTack({ title: a.title ?? name, filename: name, bytes: bytes.buffer, type, section: a.section, card: a.card, expires_in_hours: a.expires_in_hours, bot: cleanName(a.bot) }, asBot(ctx.actor, a.bot));
       return withUrl(info, ctx, a.board_id);
     },
   },

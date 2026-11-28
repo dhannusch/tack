@@ -43,6 +43,7 @@ export interface TackInput {
   card?: CardInput;
   expires_in_hours?: number | null;
   note?: string;
+  bot?: string | null;
 }
 
 interface FileRef {
@@ -76,6 +77,7 @@ export interface TackRow {
   card_ask: string | null;
   card_ask_label: string | null;
   card_ask_open: number;
+  bot: string | null; // which of an agent's bots made it, when several share one connection
   created_by: string;
   created_at: number;
   updated_at: number;
@@ -137,6 +139,8 @@ export class Board extends DurableObject<Env> {
     super(ctx, env);
     this.sql = ctx.storage.sql;
     this.sql.exec(SCHEMA);
+    const tackColumns = this.sql.exec("PRAGMA table_info(tacks)").toArray().map((c) => c.name);
+    if (!tackColumns.includes("bot")) this.sql.exec("ALTER TABLE tacks ADD COLUMN bot TEXT");
   }
 
   // ---- helpers ---------------------------------------------------------------
@@ -166,13 +170,14 @@ export class Board extends DurableObject<Env> {
 
   // ---- board -----------------------------------------------------------------
 
-  async createBoard(input: { id: string; title: string; description?: string | null; sections?: string[]; expires_in_hours?: number | null }, actor: Actor) {
+  async createBoard(input: { id: string; title: string; description?: string | null; sections?: string[]; expires_in_hours?: number | null; bot?: string | null }, actor: Actor) {
     if (this.meta("id")) throw bad("Board already exists");
     this.setMeta("id", input.id);
     this.setMeta("title", clip(input.title, 120) || "Untitled board");
     this.setMeta("description", input.description ? clip(input.description, 400) : null);
     this.setMeta("sections", JSON.stringify(sectionNames(input.sections, "sections")));
     this.setMeta("agent_id", actor.kind === "agent" ? actor.id : PRIMARY_AGENT);
+    this.setMeta("bot", input.bot ? clip(input.bot, 60) : null);
     this.setMeta("created_at", String(now()));
     this.setMeta("expires_at", input.expires_in_hours ? String(expiryFrom(input.expires_in_hours)) : null);
     this.log(actor, "made this board", null);
@@ -267,6 +272,7 @@ export class Board extends DurableObject<Env> {
       description: this.meta("description"),
       sections: this.sectionList(),
       agent_id: this.meta("agent_id"),
+      bot: this.meta("bot"),
       created_at: Number(this.meta("created_at")),
       expires_at: this.meta("expires_at") ? Number(this.meta("expires_at")) : null,
     };
@@ -310,9 +316,9 @@ export class Board extends DurableObject<Env> {
     if (section) this.ensureSection(section);
     const entry = defaultEntry(kind, input);
     this.sql.exec(
-      `INSERT INTO tacks (id, section, position, kind, title, entry, version, data_json, created_by, created_at, updated_at, expires_at)
-       VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?)`,
-      id, section, pos, kind, clip(input.title ?? "", 140) || "Untitled", entry, null, actorLabel(actor), t, t, expiryFrom(input.expires_in_hours),
+      `INSERT INTO tacks (id, section, position, kind, title, entry, version, data_json, bot, created_by, created_at, updated_at, expires_at)
+       VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?)`,
+      id, section, pos, kind, clip(input.title ?? "", 140) || "Untitled", entry, null, input.bot ? clip(input.bot, 60) : null, actorLabel(actor), t, t, expiryFrom(input.expires_in_hours),
     );
     if (FREEFORM.includes(kind)) {
       const files = await this.collectFiles(kind, input);
@@ -549,9 +555,9 @@ export class Board extends DurableObject<Env> {
     const pos = spot.position;
     this.sql.exec(
       `INSERT INTO tacks (id, section, position, kind, title, entry, version, data_json, status_text, status_at, status_by, card_summary, card_ask, card_ask_label,
-       card_ask_open, created_by, created_at, updated_at, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+       card_ask_open, bot, created_by, created_at, updated_at, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       t.id, sec, pos, t.kind, t.title, t.entry, t.version, t.data_json, t.status_text, t.status_at, t.status_by, t.card_summary, t.card_ask, t.card_ask_label,
-      t.card_ask_open, t.created_by, t.created_at, now(), t.expires_at,
+      t.card_ask_open, t.bot ?? null, t.created_by, t.created_at, now(), t.expires_at,
     );
     for (const v of exp.versions) {
       this.sql.exec("INSERT INTO versions (tack_id, version, files_json, note, created_by, created_at) VALUES (?, ?, ?, ?, ?, ?)", t.id, v.version, v.files_json, v.note, v.created_by, v.created_at);
@@ -687,9 +693,9 @@ export class Board extends DurableObject<Env> {
   }
 
   private responseView(id: number) {
-    const r = this.one<ResponseRow & { title: string }>("SELECT r.*, t.title FROM responses r LEFT JOIN tacks t ON t.id = r.tack_id WHERE r.id = ?", id)!;
+    const r = this.one<ResponseRow & { title: string; bot: string | null }>("SELECT r.*, t.title, t.bot FROM responses r LEFT JOIN tacks t ON t.id = r.tack_id WHERE r.id = ?", id)!;
     return {
-      id: r.id, tack_id: r.tack_id, tack_title: r.title, board_id: this.meta("id"), type: r.type, data: JSON.parse(r.data_json),
+      id: r.id, tack_id: r.tack_id, tack_title: r.title, bot: r.bot, board_id: this.meta("id"), type: r.type, data: JSON.parse(r.data_json),
       from: r.from_viewer, created_at: r.created_at, delivered_at: r.delivered_at, delivery_note: r.delivery_note,
       picked_up_at: r.picked_up_at, picked_up_by: r.picked_up_by, reply: r.reply_text, reply_at: r.reply_at,
     };
@@ -799,9 +805,9 @@ export class Board extends DurableObject<Env> {
   }
 
   /** Imported files (from URLs) arrive as bytes. */
-  async createFileTack(input: { title: string; filename: string; bytes: ArrayBuffer; type?: string; section?: string | null; card?: CardInput; expires_in_hours?: number | null }, actor: Actor) {
+  async createFileTack(input: { title: string; filename: string; bytes: ArrayBuffer; type?: string; section?: string | null; card?: CardInput; expires_in_hours?: number | null; bot?: string | null }, actor: Actor) {
     return this.createTack({
-      kind: "file", title: input.title, section: input.section, card: input.card, expires_in_hours: input.expires_in_hours,
+      kind: "file", title: input.title, section: input.section, card: input.card, expires_in_hours: input.expires_in_hours, bot: input.bot,
       files: [{ path: input.filename, content: bytesToB64(new Uint8Array(input.bytes)), encoding: "base64", type: input.type }],
     }, actor);
   }
@@ -1120,7 +1126,7 @@ export function publicTack(t: TackRow) {
     data: t.data_json ? JSON.parse(t.data_json) : undefined,
     status: t.status_text && t.status_at && t.status_at > now() - hours(1) ? { text: t.status_text, by: t.status_by, at: t.status_at } : null,
     card: { summary: t.card_summary, ask: t.card_ask_open ? t.card_ask : null, ask_label: t.card_ask_open ? t.card_ask_label : null },
-    created_by: t.created_by, created_at: t.created_at, updated_at: t.updated_at, expires_at: t.expires_at,
+    bot: t.bot ?? null, created_by: t.created_by, created_at: t.created_at, updated_at: t.updated_at, expires_at: t.expires_at,
   };
 }
 

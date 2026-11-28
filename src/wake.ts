@@ -10,6 +10,7 @@ interface ResponseView {
   id: number;
   tack_id: string;
   tack_title?: string;
+  bot?: string | null;
   type: string;
   data: unknown;
   from: string;
@@ -18,13 +19,14 @@ interface ResponseView {
 
 /**
  * Wakes `hook` about responses for `agent`. They're the same agent unless agent borrows the webhook
- * its platform shares: then the message says who it's for, so the woken agent can pass it on.
+ * its platform shares. When it borrows one, or the responses are on something one of its bots made,
+ * the message says who it's for, so whoever is woken can pass it on.
  */
 export async function deliverWake(
   env: Env,
   agent: Agent,
   hook: Agent,
-  board: { id: string; title: string },
+  board: { id: string; title: string; bot?: string | null },
   responses: ResponseView[],
   messageId: string,
 ): Promise<{ ok: boolean; error?: string }> {
@@ -33,8 +35,9 @@ export async function deliverWake(
   const them = n === 1 ? "it" : "them";
   const what = `${n} new ${n === 1 ? "response" : "responses"}`;
   const read = `call read_responses with board_id "${board.id}" to see ${them} and act on ${them}.`;
-  const forName = agent.name;
-  const passOn = hook.id !== agent.id;
+  const names = [...new Set(responses.map((r) => r.bot || board.bot || agent.name))];
+  const forName = names.join(" and ");
+  const passOn = hook.id !== agent.id || forName !== agent.name;
   const text = passOn
     ? `${what} for ${forName} on ${board.title} in Tack. If you're not ${forName}, pass this message to ${forName} and don't read ${them} yourself. ${forName}: ${read}`
     : `${what} on ${board.title} in Tack. ${read[0].toUpperCase()}${read.slice(1)}`;
@@ -43,9 +46,10 @@ export async function deliverWake(
     text,
     message: text,
     for_agent: { id: agent.id, name: agent.name },
+    bot: names.length === 1 && names[0] !== agent.name ? names[0] : undefined,
     note: passOn ? `This answer is for ${forName}. If you're not ${forName}, pass it to ${forName}.` : undefined,
     board: { id: board.id, title: board.title, url: origin ? `${origin}/b/${board.id}` : undefined },
-    responses: responses.map((r) => ({ id: r.id, tack_id: r.tack_id, tack: r.tack_title, type: r.type, data: r.data, from: r.from, at: new Date(r.created_at).toISOString() })),
+    responses: responses.map((r) => ({ id: r.id, tack_id: r.tack_id, tack: r.tack_title, bot: r.bot ?? undefined, type: r.type, data: r.data, from: r.from, at: new Date(r.created_at).toISOString() })),
     next: { tool: "read_responses", arguments: { board_id: board.id } },
   }), messageId);
 }

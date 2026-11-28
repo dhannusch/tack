@@ -355,18 +355,23 @@ async function oauthChecks() {
 // ---- onboarding and the shared wake-up ----------------------------------------------
 // On two agents made here and removed at the end, so no real agent's setup or wake-up changes.
 
-/** Receives one wake-up on this computer. Only a Tack running here may wake an http:// address. */
+/** Receives wake-ups on this computer. Only a Tack running here may wake an http:// address. */
 function receiver() {
-  let deliver;
-  const got = new Promise((resolve) => (deliver = resolve));
+  const arrived = [], waiting = [];
   const server = createServer((req, res) => {
     let body = "";
     req.on("data", (c) => (body += c)).on("end", () => {
       res.writeHead(200).end("ok");
-      deliver({ headers: req.headers, body });
+      const wake = { headers: req.headers, body };
+      if (waiting.length) waiting.shift()(wake);
+      else arrived.push(wake);
     });
   });
-  return new Promise((resolve) => server.listen(0, "127.0.0.1", () => resolve({ url: `http://127.0.0.1:${server.address().port}/wake`, got, close: () => server.close() })));
+  const next = () => Promise.race([
+    arrived.length ? Promise.resolve(arrived.shift()) : new Promise((resolve) => waiting.push(resolve)),
+    new Promise((_, no) => setTimeout(() => no(new Error("no wake-up arrived within 15 seconds")), 15_000)),
+  ]);
+  return new Promise((resolve) => server.listen(0, "127.0.0.1", () => resolve({ url: `http://127.0.0.1:${server.address().port}/wake`, next, close: () => server.close() })));
 }
 
 /** Standard Webhooks: v1, base64 HMAC-SHA256 of "id.timestamp.body", keyed with a whsec_ secret's bytes. */
@@ -462,14 +467,30 @@ async function onboardingChecks() {
     const owner = { cookie, origin: app.origin, "content-type": "application/json" };
     await json(await http(`/ui/b/${board.id}/t/${t.id}/respond`, { method: "POST", headers: owner, body: JSON.stringify({ type: "pick", data: { label: "A" } }) }), "respond");
     await json(await http(`/ui/b/${board.id}/remind`, { method: "POST", headers: owner }), "remind");
-    const wake = await Promise.race([hook.got, new Promise((_, no) => setTimeout(() => no(new Error("no wake-up arrived within 15 seconds")), 15_000))]);
+    const wake = await hook.next();
     const body = JSON.parse(wake.body);
     expect(body.for_agent?.id === second.id && body.for_agent?.name === SECOND, `for_agent is ${JSON.stringify(body.for_agent)}`);
     expect(body.note === `This answer is for ${SECOND}. If you're not ${SECOND}, pass it to ${SECOND}.`, `note is ${JSON.stringify(body.note)}`);
     expect(body.text.includes(`pass this message to ${SECOND}`), `text is ${JSON.stringify(body.text)}`);
     expect(signedBy(secret, wake), "the wake-up isn't signed with the lead agent's secret");
-    hook.close();
     return "signed with the shared webhook's secret";
+  });
+
+  await check("a tack made by one bot shows it and its wake-up names the bot", async () => {
+    const board = need(wakeBoardId, "the wake-up board");
+    await as(second)("read_responses", { board_id: board });
+    const t = await as(second)("tack", { board_id: board, kind: "note", title: "Scout's note", data: { text: "From Scout" }, bot: "Scout", expires_in_hours: 1 });
+    const snap = await json(await http(`/ui/b/${board}`, { headers: { cookie } }), "the board");
+    expect(snap.tacks.find((x) => x.id === t.id)?.bot === "Scout", "the board doesn't say Scout made the tack");
+    expect(snap.activity.some((a) => a.actor === "Scout" && a.tack_id === t.id), "the activity doesn't say Scout tacked it");
+    if (!hook) throw new Skip("needs a Tack on this computer to receive the wake-up");
+    const owner = { cookie, origin: app.origin, "content-type": "application/json" };
+    await json(await http(`/ui/b/${board}/t/${t.id}/respond`, { method: "POST", headers: owner, body: JSON.stringify({ type: "pick", data: { label: "B" } }) }), "respond");
+    await json(await http(`/ui/b/${board}/remind`, { method: "POST", headers: owner }), "remind");
+    const body = JSON.parse((await hook.next()).body);
+    expect(body.bot === "Scout" && body.for_agent?.id === second.id, `bot is ${body.bot}, for_agent is ${JSON.stringify(body.for_agent)}`);
+    expect(body.note === "This answer is for Scout. If you're not Scout, pass it to Scout.", `note is ${JSON.stringify(body.note)}`);
+    hook.close();
   });
 }
 
