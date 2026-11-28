@@ -204,7 +204,15 @@ async function uiApi(request: Request, env: Env, url: URL): Promise<Response> {
     });
     return json({ ...share, url: `${url.origin}/s/${token}` });
   }
-  if (path === "/ui/shares" && owner && method === "GET") return json({ shares: await homeStub(env).listShares(url.searchParams.get("board") ?? undefined) });
+  if (path === "/ui/shares" && owner && method === "GET") {
+    const shares = await homeStub(env).listShares(url.searchParams.get("board") ?? undefined);
+    // A link to one tack is listed by the tack's title.
+    const titles = new Map<string, string>();
+    await Promise.all([...new Set(shares.filter((s) => s.tack_id).map((s) => s.board_id))].map(async (b) => {
+      for (const t of await boardStub(env, b).listTacks().catch(() => [])) titles.set(t.id, t.title);
+    }));
+    return json({ shares: shares.map((s) => ({ ...s, tack_title: s.tack_id ? titles.get(s.tack_id) ?? null : null })) });
+  }
   const shareDel = path.match(/^\/ui\/shares\/([a-z0-9]+)$/);
   if (shareDel && owner && method === "DELETE") {
     await homeStub(env).revokeShares({ id: shareDel[1] });

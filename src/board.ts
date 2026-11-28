@@ -211,6 +211,11 @@ export class Board extends DurableObject<Env> {
     const board = this.boardInfo();
     let tacks = this.all<TackRow>("SELECT * FROM tacks WHERE archived_at IS NULL AND (expires_at IS NULL OR expires_at > ?) ORDER BY position", now());
     if (opts.tackId) tacks = tacks.filter((t) => t.id === opts.tackId);
+    // The order the board shows them in: tacks that ask something, then each section in turn, then the rest.
+    const rank = new Map(board.sections.map((name, i) => [name, i]));
+    for (const t of tacks) if (!t.card_ask_open && t.section && !rank.has(t.section)) rank.set(t.section, rank.size);
+    const place = (t: TackRow) => (t.card_ask_open ? -1 : t.section ? rank.get(t.section) ?? rank.size : rank.size);
+    tacks.sort((a, b) => place(a) - place(b) || a.position - b.position);
     const pending = this.all<{ tack_id: string; n: number }>("SELECT tack_id, COUNT(*) AS n FROM responses WHERE picked_up_at IS NULL GROUP BY tack_id");
     const pendingBy = new Map(pending.map((p) => [p.tack_id, p.n]));
     return {

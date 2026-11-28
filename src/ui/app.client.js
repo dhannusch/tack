@@ -81,6 +81,18 @@
   const boardHref = () => (C.share ? `/s/${C.share}` : `/b/${C.boardId}`);
   const plural = (n, one, many) => n + " " + (n === 1 ? one : many);
   const theme = () => document.documentElement.dataset.theme || "system";
+  // On a share link, "You" (the owner's own label) is someone else, and the agent isn't the viewer's.
+  const person = (name) => (!C.owner && name === "You" ? "The owner" : name);
+  const yourAgent = C.owner ? "your agent" : "the agent";
+  const cap = (s) => s[0].toUpperCase() + s.slice(1);
+  // How a share link reads in a list. With boardTitle (Settings), it says which board it opens.
+  const shareLine = (l, boardTitle) => {
+    const what = l.tack_id ? l.tack_title || "A tack" : boardTitle || "Whole board";
+    const meta = [l.label ? what : null, l.tack_id ? (boardTitle ? `one tack on ${boardTitle}` : "one tack") : boardTitle ? "whole board" : null,
+      l.access === "respond" ? "can respond" : "view only", l.expires_at ? "ends " + until(l.expires_at) : "never expires",
+      l.last_opened_at ? "opened " + ago(l.last_opened_at) : "not opened yet"].filter(Boolean);
+    return `<div class="l"><div style="flex:1;min-width:0"><div style="font-weight:500">${esc(l.label || what)}</div><div class="mut" style="font-size:12px">${esc(meta.join(" · "))}</div></div><button class="linkbtn" data-revoke="${l.id}">Revoke</button></div>`;
+  };
 
   const I = {
     pin: '<svg viewBox="0 0 64 64" width="20" height="20" aria-hidden="true"><defs><mask id="tk-gloss" maskUnits="userSpaceOnUse" x="0" y="0" width="64" height="64"><rect width="64" height="64" fill="#fff"/><path d="M17.25 24.72A12.5 12.5 0 0 1 26.83 16.69" fill="none" stroke="#000" stroke-width="4.5" stroke-linecap="round"/></mask></defs><path fill="currentColor" fill-rule="evenodd" opacity=".22" d="M16 35a19 19 0 1 0 38 0a19 19 0 1 0 -38 0ZM10 29a19 19 0 1 0 38 0a19 19 0 1 0 -38 0Z"/><circle cx="29" cy="29" r="19" fill="currentColor" mask="url(#tk-gloss)"/></svg>',
@@ -159,7 +171,7 @@
     if (!p) return "";
     const out = [];
     if (p.agent) out.push(`<span class="av" title="${esc(p.agent.name)} is working">${esc(initial(p.agent.name))}<span class="pulse"></span></span>`);
-    for (const v of p.viewers || []) if (v !== C.viewer) out.push(`<span class="av" title="${esc(v)} is here">${esc(initial(v))}</span>`);
+    for (const v of p.viewers || []) if (v !== C.viewer) out.push(`<span class="av" title="${esc(person(v))} is here">${esc(initial(person(v)))}</span>`);
     return out.join("");
   }
 
@@ -335,7 +347,7 @@
           <p class="mut" style="margin:6px 0 0;font-size:12.5px">${hints[state.exp]}</p></div>
         <div><label class="lbl" for="shareLabel">Who it's for (optional)</label><input class="field" id="shareLabel" placeholder="Sam" maxlength="60" autocomplete="off" value="${esc(state.label)}"></div>
         ${link ? `<div class="linkbox"><span>${esc(link)}</span><button class="btn" id="copyLink">Copy</button></div>` : `<button class="btn primary" id="makeLink" style="height:42px">Create link</button>`}
-        <div class="links"><p class="lbl" style="margin:0">Active links</p>${links.length ? links.map((l) => `<div class="l"><div style="flex:1;min-width:0"><div style="font-weight:500">${esc(l.label || (l.tack_id ? "One tack" : "Whole board"))}</div><div class="mut" style="font-size:12px">${l.tack_id ? "One tack" : "Whole board"} · ${l.access === "respond" ? "can respond" : "view only"} · ${l.expires_at ? "ends " + until(l.expires_at) : "never expires"} · ${l.last_opened_at ? "opened " + ago(l.last_opened_at) : "not opened yet"}</div></div><button class="linkbtn" data-revoke="${l.id}">Revoke</button></div>`).join("") : `<p class="mut" style="font-size:13px;margin:6px 0 0">No links yet.</p>`}</div>
+        <div class="links"><p class="lbl" style="margin:0">Active links</p>${links.length ? links.map((l) => shareLine(l)).join("") : `<p class="mut" style="font-size:13px;margin:6px 0 0">No links yet.</p>`}</div>
       </div>`;
       scrim.querySelectorAll(".seg button").forEach((b) => (b.onclick = () => { state[b.dataset.k] = b.dataset.v; link = null; render(); }));
       scrim.querySelector("#shareLabel").oninput = (e) => { state.label = e.target.value; };
@@ -434,8 +446,11 @@
   }
 
   // ---- board page ------------------------------------------------------------------
+  const wide = () => matchMedia("(min-width: 1101px)").matches;
+  // Activity verbs whose object is the tack itself: "You renamed Packing". Others already name theirs.
+  const BARE_VERBS = new Set(["renamed", "removed", "archived", "restored", "updated", "changed", "edited", "moved", "responded on", "replied on"]);
   async function boardPage() {
-    let snap, side = "", activityOpen = (() => { try { const v = localStorage.getItem("tack:activity"); if (v) return v === "1"; } catch {} return matchMedia("(min-width: 1101px)").matches; })();
+    let snap, side = "", activityOpen = wide() && (() => { try { const v = localStorage.getItem("tack:activity"); if (v) return v === "1"; } catch {} return true; })();
     const load = async () => {
       try { [snap, side] = await Promise.all([api(`/ui/b/${C.boardId}`), sidebar(C.boardId)]); }
       catch (e) { app.innerHTML = `<div class="signin"><div>${I.pin}<h1>Board not found</h1><p>${esc(e.message)}</p></div></div>`; return; }
@@ -484,7 +499,8 @@
         if (t) openMenu(btn, tackMenu(C.boardId, t, { contentUrl: t.content_url, onChange: (_res, text) => { if (text) toast(text); load(); }, onRemoved: load }));
       }));
       const ab = document.getElementById("actBtn");
-      const keepAct = () => { try { localStorage.setItem("tack:activity", activityOpen ? "1" : "0"); } catch {} };
+      // Below 1101px the rail is an overlay, opened for a moment, so only wide screens remember it.
+      const keepAct = () => { if (wide()) try { localStorage.setItem("tack:activity", activityOpen ? "1" : "0"); } catch {} };
       ab.onclick = () => { activityOpen = !activityOpen; keepAct(); render(); };
       document.getElementById("closeAct").onclick = () => { activityOpen = false; keepAct(); render(); };
       const db = document.getElementById("deleteBoard");
@@ -502,10 +518,12 @@
       const sb = document.getElementById("shareBtn");
       if (sb) sb.onclick = () => openShare({});
     };
-    // "Grok tacked a page · Itinerary", "You moved Packing to Plan", "You removed Packing".
+    // "Grok tacked a page · Itinerary", "You moved Packing to Plan", "You checked off Passport · Packing".
     const activityText = (a) => {
       if (a.verb.startsWith("tacked")) return esc(a.verb) + (a.detail ? " · " + esc(a.detail) : "");
-      return esc(a.verb) + (a.tack_title ? " " + esc(a.tack_title) : "") + (a.detail && a.verb.startsWith("moved") ? " " + esc(a.detail) : "");
+      const moved = a.verb.startsWith("moved") && a.detail ? " " + esc(a.detail) : "";
+      if (BARE_VERBS.has(a.verb)) return esc(a.verb) + " " + esc(a.tack_title || "a tack") + moved;
+      return esc(a.verb) + (a.tack_title ? " · " + esc(a.tack_title) : "") + moved;
     };
     await load();
     const refresh = debounce(load, 250);
@@ -596,10 +614,13 @@
       const panel = document.getElementById("panel");
       if (!panel) return;
       const t = cur.tack;
+      // Notes and links have nothing to press, so their panel only appears once something was sent.
+      panel.hidden = ["note", "link"].includes(t.kind) && !cur.responses.length && !(t.card && t.card.ask);
+      if (panel.hidden) return;
       const tabs = [["responses", "Responses"], ...(t.versions ? [["versions", "Versions"]] : [])];
       let body = "";
       if (tab === "responses") {
-        body = cur.responses.length ? cur.responses.map(responseHTML).join("") : `<p class="mut" style="font-size:13px;margin:0">${cur.me.can_respond ? "When you press a button or send something on this tack, it shows up here, along with whether your agent got it and what it did." : "Nothing sent yet."}</p>`;
+        body = cur.responses.length ? cur.responses.map(responseHTML).join("") : `<p class="mut" style="font-size:13px;margin:0">${cur.me.can_respond ? `When you press a button or send something on this tack, it shows up here, along with whether ${yourAgent} got it and what it did.` : "Nothing sent yet."}</p>`;
         if (C.owner && cur.responses.some((r) => !r.picked_up_at)) body += `<button class="btn" id="remind" style="align-self:flex-start">Remind your agent</button>`;
       } else {
         body = (t.versions || []).map((v) => `<div class="ver${v.version === t.version ? " on" : ""}"><span>v${v.version}${v.note ? " · " + esc(v.note) : ""}</span><span class="mut">${ago(v.created_at)}</span></div>`).join("");
@@ -622,22 +643,22 @@
       return esc(r.type);
     };
     const responseHTML = (r) => {
-      const steps = [`<div class="step"><span class="dot">${I.check}</span><div><b style="font-weight:500">${esc(r.from)} sent ${describe(r)}</b><div class="mut" style="font-size:12px">${ago(r.created_at)}</div></div></div>`];
+      const steps = [`<div class="step"><span class="dot">${I.check}</span><div><b style="font-weight:500">${esc(person(r.from))} sent ${describe(r)}</b><div class="mut" style="font-size:12px">${ago(r.created_at)}</div></div></div>`];
       if (r.picked_up_at) {
-        steps.push(`<div class="step"><span class="dot">${I.check}</span><div><b style="font-weight:500">${esc(r.picked_up_by || "Your agent")} got it</b><div class="mut" style="font-size:12px">${ago(r.picked_up_at)}${r.delivery_note === "webhook" ? " · woken by webhook" : ""}</div></div></div>`);
+        steps.push(`<div class="step"><span class="dot">${I.check}</span><div><b style="font-weight:500">${esc(r.picked_up_by || cap(yourAgent))} got it</b><div class="mut" style="font-size:12px">${ago(r.picked_up_at)}${r.delivery_note === "webhook" ? " · woken by webhook" : ""}</div></div></div>`);
       } else {
         const notes = {
-          waiting: ["wait", "Waking your agent", true], sending: ["wait", "Waking your agent", true],
-          webhook: ["wait", "Your agent was woken. Waiting for it to read this", true],
-          checkin: ["wait", "Waiting for your agent to check in", false],
-          manual: ["wait", "Tell your agent to check Tack", false],
-          retrying: ["bad", "Couldn't reach your agent yet. Trying again", false],
-          failed: ["bad", "Couldn't reach your agent", false],
+          waiting: ["wait", `Waking ${yourAgent}`, true], sending: ["wait", `Waking ${yourAgent}`, true],
+          webhook: ["wait", `${cap(yourAgent)} was woken. Waiting for it to read this`, true],
+          checkin: ["wait", `Waiting for ${yourAgent} to check in`, false],
+          manual: ["wait", C.owner ? "Tell your agent to check Tack" : "Waiting for the agent", false],
+          retrying: ["bad", `Couldn't reach ${yourAgent} yet. Trying again`, false],
+          failed: ["bad", `Couldn't reach ${yourAgent}`, false],
         };
         const [cls, text, dots] = notes[r.delivery_note] || notes.checkin;
         steps.push(`<div class="step"><span class="dot ${cls}"></span><div class="mut">${dots ? '<span class="dots" style="margin-right:6px"><i></i><i></i><i></i></span>' : ""}${text}</div></div>`);
       }
-      if (r.reply) steps.push(`<div class="step"><span class="dot">${I.check}</span><div><b style="font-weight:500">${esc(r.picked_up_by || "Your agent")} replied</b><div class="reply">${esc(r.reply)}</div></div></div>`);
+      if (r.reply) steps.push(`<div class="step"><span class="dot">${I.check}</span><div><b style="font-weight:500">${esc(r.picked_up_by || cap(yourAgent))} replied</b><div class="reply">${esc(r.reply)}</div></div></div>`);
       return `<div class="resp">${steps.join("")}</div>`;
     };
 
@@ -713,7 +734,7 @@
         <div class="page">
           ${needs.length ? `<section class="sec" aria-label="Needs you"><h2>Needs you <span>${needs.reduce((a, b) => a + b.needs_you, 0)}</span></h2>
             <div class="grid" style="grid-template-columns:repeat(auto-fit,minmax(min(100%,320px),1fr))">${needs.map((b) => `<a class="need" href="/b/${b.id}"><span class="chip inv">${b.needs_you}</span><div style="flex:1;min-width:0"><div style="font-weight:500">${esc(b.title)}</div><div class="mut" style="font-size:12.5px">${plural(b.needs_you, "tack needs", "tacks need")} you</div></div></a>`).join("")}</div></section>` : ""}
-          <section class="sec" aria-label="Boards"><h2>Boards <span>${data.boards.length}</span></h2>
+          <section class="sec" aria-label="Boards">${data.boards.length ? `<h2>Boards <span>${data.boards.length}</span></h2>` : ""}
             ${data.boards.length ? `<div class="boards">${data.boards.map((b) => `<a class="bcard" href="/b/${b.id}">${cover(b)}<div><div style="display:flex;justify-content:space-between;gap:8px;align-items:center"><span style="font-weight:500;font-size:15px">${esc(b.title)}</span>${b.needs_you ? `<span class="chip inv">${b.needs_you}</span>` : b.working ? `<span class="dots" title="${esc(b.working)}"><i></i><i></i><i></i></span>` : ""}</div><div class="mut" style="font-size:12.5px">${b.working ? esc(b.working) : `${plural(b.tack_count, "tack", "tacks")}${b.shared ? " · shared" : ""} · ${ago(b.updated_at)}`}</div></div></a>`).join("")}</div>`
               : `<div class="empty">${I.pin}<h2>Your boards will show up here</h2><p>Ask your agent to make you something, like “compare these three laptops on Tack” or “tack a packing list for my trip”.</p></div>`}
           </section>
@@ -743,7 +764,7 @@
           <div><h1>Agents</h1><p class="mut" style="margin:4px 0 0">The assistants that can tack things to your boards, and how Tack lets each one know when you respond.</p></div>
           ${agents.map((a) => `<section class="agent" aria-label="${esc(a.name)}">
             <div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap"><span class="av" style="border-radius:10px;width:36px;height:36px;box-shadow:none">${esc(initial(a.name))}</span>
-              <div style="flex:1;min-width:0"><div style="font-weight:600;font-size:15px" data-name="${a.id}">${esc(a.name)}</div><div class="mut" style="font-size:12.5px">Connected ${ago(a.created_at)}${a.last_seen_at ? " · last active " + ago(a.last_seen_at) : ""}</div></div>
+              <div style="flex:1 1 180px;min-width:0"><div style="font-weight:600;font-size:15px" data-name="${a.id}">${esc(a.name)}</div><div class="mut" style="font-size:12.5px">Connected ${ago(a.created_at)}${a.last_seen_at ? " · last active " + ago(a.last_seen_at) : ""}</div></div>
               <span class="chip">${esc((wake[a.wake_method] || wake.checkin)[0])}</span>
               <button class="btn" data-rename="${a.id}">Rename</button>
               ${a.id !== "primary" ? `<button class="btn" data-del="${a.id}">Disconnect</button>` : ""}</div>
@@ -760,7 +781,7 @@
               <form id="newAgent" style="display:flex;gap:8px;flex-wrap:wrap"><input class="field" name="name" placeholder="Muse" aria-label="Agent name" maxlength="60" autocomplete="off" style="flex:1 1 200px;width:auto;background:var(--bg)"><button class="btn primary">Create key</button></form>`}
           </section>
           <div><h1 style="font-size:20px">Share links</h1><p class="mut" style="margin:4px 0 0">Every link that's still open.</p></div>
-          <div class="links">${shares.length ? shares.map((l) => `<div class="l"><div style="flex:1;min-width:0"><div style="font-weight:500">${esc(l.label || boardTitle(l.board_id))}</div><div class="mut" style="font-size:12px">${esc(boardTitle(l.board_id))} · ${l.tack_id ? "one tack" : "whole board"} · ${l.access === "respond" ? "can respond" : "view only"} · ${l.expires_at ? "ends " + until(l.expires_at) : "never expires"} · ${l.last_opened_at ? "opened " + ago(l.last_opened_at) : "not opened yet"}</div></div><button class="linkbtn" data-revoke="${l.id}">Revoke</button></div>`).join("") : `<p class="mut" style="font-size:13px">No open links.</p>`}</div>
+          <div class="links">${shares.length ? shares.map((l) => shareLine(l, boardTitle(l.board_id))).join("") : `<p class="mut" style="font-size:13px;margin:0">No open links.</p>`}</div>
           <div><h1 style="font-size:20px">Appearance</h1><p class="mut" style="margin:4px 0 12px">Applies to this browser.</p>
             <div class="seg" id="theme" style="grid-template-columns:repeat(3,minmax(0,1fr));max-width:340px" role="group" aria-label="Theme">${[["system", "System"], ["light", "Light"], ["dark", "Dark"]].map(([v, l]) => `<button data-mode="${v}" aria-pressed="${theme() === v}">${l}</button>`).join("")}</div></div>
           <div><h1 style="font-size:20px">This Tack</h1><p class="mut mono" style="margin:6px 0 0;font-size:12.5px">${esc(origin)}</p></div>
