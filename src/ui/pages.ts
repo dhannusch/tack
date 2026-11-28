@@ -88,8 +88,8 @@ export function signInPage(): Response {
 export function approvePage(o: { name: string; returnHost: string; fields: Record<string, string> }): Response {
   const hidden = Object.entries(o.fields).map(([k, v]) => `<input type="hidden" name="${esc(k)}" value="${esc(v)}">`).join("");
   return page(`Connect ${o.name} · Tack`, null, `<div class="signin"><div>${PIN}<h1>${esc(o.name)} wants to use your Tack</h1>
-<p>It will be able to:</p>
-<ul style="margin:0;padding-left:18px;text-align:left;color:var(--mut)"><li>Make and change boards and tacks</li><li>Read your responses</li><li>Make share links</li></ul>
+<p>It gets full access to your Tack. It will be able to:</p>
+<ul style="margin:0;padding-left:18px;text-align:left;color:var(--mut)"><li>Read and change every board and tack</li><li>Delete boards and tacks</li><li>Read your responses</li><li>Make share links</li></ul>
 <p>Then you go back to ${esc(o.returnHost)}. You can remove it in Settings at any time.</p>
 <form method="post" action="/oauth/authorize" style="display:flex;gap:8px;margin-top:8px">${hidden}
 <button class="btn" type="submit" name="decision" value="deny">Deny</button><button class="btn primary" type="submit" name="decision" value="approve">Approve</button></form></div></div>`, 200, "'self' https: http:");

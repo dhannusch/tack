@@ -1,5 +1,5 @@
 import { VERSION } from "./version";
-import { type Env, bad, boardStub, homeStub, randomId, expiryFrom, notFound } from "./util";
+import { type Env, HttpError, bad, boardStub, homeStub, randomId, expiryFrom, notFound } from "./util";
 import { type Actor, KINDS, FREEFORM, bytesToB64 } from "./board";
 import { contentUrl } from "./content";
 import { PRIMARY_AGENT } from "./home";
@@ -278,10 +278,10 @@ export const OPS: Record<string, Op> = {
   },
 
   sign_in_link: {
-    description: "Make a one-time link that signs the person in to Tack in their browser. Valid for 30 minutes. Give it to the person, not anyone else.",
+    description: "Make a one-time link that signs the person in to Tack in their browser. Valid for 30 minutes. Give it to the person, not anyone else. Only the agent that installed Tack can make one.",
     input: obj({}),
     run: async (_a, ctx) => {
-      if (ctx.actor.kind !== "agent") throw bad("Only agents can make sign-in links");
+      if (ctx.actor.kind !== "agent" || ctx.actor.id !== PRIMARY_AGENT) throw new HttpError(403, "Only the agent that installed Tack can make sign-in links.");
       const token = await homeStub(ctx.env).createSigninLink(30);
       return { url: `${ctx.origin}/auth/${token}`, expires_in_minutes: 30 };
     },
