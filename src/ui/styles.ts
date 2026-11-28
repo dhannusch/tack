@@ -202,9 +202,9 @@ select.field { appearance: none; cursor: pointer; padding-right: 34px;
 .facts { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 220px), 1fr)); gap: 10px; }
 .fact { border-radius: 12px; background: var(--soft); padding: 12px 14px; display: flex; flex-direction: column; gap: 4px; }
 .fact .k { font-size: 12px; color: var(--mut); } .fact .v { font-size: 13.5px; font-weight: 500; } .fact .d { font-size: 12.5px; color: var(--mut); }
-.toast { position: fixed; left: 50%; bottom: 22px; transform: translate(-50%, 16px); opacity: 0; background: var(--fg); color: var(--bg); padding: 10px 16px; border-radius: 99px; font-weight: 500; font-size: 13px; transition: all .2s var(--ease); pointer-events: none; z-index: 60; }
+.toast { position: fixed; left: 50%; bottom: 22px; transform: translate(-50%, 16px); opacity: 0; background: var(--fg); color: var(--bg); padding: 10px 16px; border-radius: 99px; font-weight: 500; font-size: 13px; transition: all .2s var(--ease); pointer-events: none; z-index: 60; width: max-content; max-width: calc(100vw - 32px); }
 .toast.show { opacity: 1; transform: translate(-50%, 0); }
-.toast.act { display: flex; align-items: center; gap: 12px; padding: 5px 5px 5px 16px; max-width: calc(100vw - 32px); }
+.toast.act { display: flex; align-items: center; gap: 12px; padding: 5px 5px 5px 16px; }
 .toast.act.show { pointer-events: auto; }
 .toast button { border: 0; border-radius: 99px; padding: 0 12px; min-height: 30px; font: inherit; font-weight: 600; cursor: pointer; color: inherit; background: color-mix(in srgb, var(--bg) 18%, transparent); }
 @media (pointer: coarse) { .toast button { min-height: 38px; } }
