@@ -189,10 +189,12 @@ async function uiApi(request: Request, env: Env, url: URL): Promise<Response> {
       const agents = all.map((agent) => {
         const { wake_secret: _s, wake_owner_key: _k, wake_headers_json: h, onboarding_json: _o, wake_shared, ...a } = agent;
         const hook = wakeHook(agent, all);
+        const progress = onboardingProgress(agent);
         return {
           ...a, platform: sharesWake(agent.platform) ? { id: agent.platform, name: PLATFORMS[agent.platform].name } : null,
           wake_shared: !!wake_shared, wake_headers: maskedWakeHeaders(h), wake_key: maskedWakeKey(agent),
           shared_wake: hook && hook.id !== agent.id ? { from: { id: hook.id, name: hook.name }, wake_key: maskedWakeKey(hook) } : null,
+          setup: progress.complete ? null : { answered: progress.answered, total: progress.total },
         };
       });
       return json({ agents, origin: url.origin });

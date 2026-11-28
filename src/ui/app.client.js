@@ -210,8 +210,8 @@
     } catch (e) { out.className = "bad"; out.textContent = e.message; }
   }
   // "Use this for all my Grok Bot agents": only for an agent whose product Tack knows.
-  const shareBox = (agent) => agent.platform ? `<label class="sharerow"><input type="checkbox" id="shareWake"${agent.wake_shared ? " checked" : ""}>
-      <span><b>Use this for all my ${esc(agent.platform.name)} agents</b><span class="mut">Your other ${esc(agent.platform.name)} agents that have no webhook of their own wake through this one too. Each wake-up says who it's for, so ${esc(agent.name)} can pass it on.</span></span></label>` : "";
+  const shareBox = (agent) => agent.platform ? `<div class="sharerow"><input type="checkbox" id="shareWake" aria-describedby="shareHint"${agent.wake_shared ? " checked" : ""}>
+      <div><label for="shareWake">Use this for all my ${esc(agent.platform.name)} agents</label><span class="mut" id="shareHint">Your other ${esc(agent.platform.name)} agents that have no webhook of their own wake through this one too. Each wake-up says who it's for, so ${esc(agent.name)} can pass it on.</span></div></div>` : "";
   const shareValue = (root) => { const box = root.querySelector("#shareWake"); return box ? box.checked : undefined; };
   // One paste: the agent sent its webhook address, and the key from its service is all that's missing.
   function keySheet(agent, onSaved) {
@@ -1062,7 +1062,8 @@
           <div><h1>Agents</h1><p class="mut" style="margin:4px 0 0">The assistants that can tack things to your boards, and how Tack lets each one know when you respond.</p></div>
           ${agents.map((a) => { const w = wakeOf(a); return `<section class="agent" aria-label="${esc(a.name)}">
             <div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap"><span class="av" style="border-radius:10px;width:36px;height:36px;box-shadow:none">${esc(initial(a.name))}</span>
-              <div style="flex:1 1 180px;min-width:0"><div style="font-weight:600;font-size:15px" data-name="${a.id}">${esc(a.name)}</div><div class="mut" style="font-size:12.5px">Connected ${ago(a.created_at)}${a.last_seen_at ? " · last active " + ago(a.last_seen_at) : ""}</div></div>
+              <div style="flex:1 1 180px;min-width:0"><div style="font-weight:600;font-size:15px" data-name="${a.id}">${esc(a.name)}</div><div class="mut" style="font-size:12.5px">${a.platform ? esc(a.platform.name) + " · " : ""}Connected ${ago(a.created_at)}${a.last_seen_at ? " · last active " + ago(a.last_seen_at) : ""}</div></div>
+              ${a.setup ? `<span class="chip" title="Steps ${esc(a.name)} walks you through. Ask it to finish setting up Tack with you.">Set up: ${a.setup.answered} of ${a.setup.total}</span>` : ""}
               <span class="chip">${esc(w[0])}</span>
               ${a.wake_method === "needs_key" ? `<button class="btn primary" data-connect="${a.id}">${I.key}Paste key</button>` : ""}
               <button class="btn" data-rename="${a.id}">Rename</button>
