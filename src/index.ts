@@ -14,6 +14,7 @@ export { Home } from "./home";
 export { Board } from "./board";
 
 import { VERSION } from "./version";
+import { servePwa } from "./pwa";
 
 export default {
   async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
@@ -59,6 +60,8 @@ async function route(request: Request, env: Env, ctx: ExecutionContext, url: URL
 
   // Public, unauthenticated
   if (path === "/health") return json({ ok: true, version: VERSION });
+  const pwa = method === "GET" ? servePwa(path) : null;
+  if (pwa) return pwa;
   if (path === "/agents.md") return text(connectDoc(origin), "text/markdown");
   if (path === "/guide.md") return text(GUIDE, "text/markdown");
   if (path === "/llms.txt") return text(llmsTxt(origin), "text/plain");
@@ -97,7 +100,18 @@ async function route(request: Request, env: Env, ctx: ExecutionContext, url: URL
     const session = await homeStub(env).redeemSigninLink(auth[1]);
     if (!session) return expiredLink();
     await rememberOrigin(env, origin);
-    return new Response(null, { status: 303, headers: { location: "/", "set-cookie": sessionCookie(url, session), "cache-control": "no-store" } });
+    return new Response(null, { status: 303, headers: { location: "/?signed-in", "set-cookie": sessionCookie(url, session), "cache-control": "no-store" } });
+  }
+  // A sign-in link pasted on the signed-out page. A home-screen app keeps its own cookies, so links
+  // opened in the browser don't sign it in; pasting the link there does.
+  if (path === "/auth/paste" && method === "POST") {
+    if (!sameOrigin(request)) return messagePage("This request didn't come from Tack", "Paste your sign-in link again.", 403);
+    const link = String((await request.formData().catch(() => null))?.get("link") ?? "");
+    const token = link.match(/\/auth\/([A-Za-z0-9_-]{20,})/)?.[1];
+    const session = token ? await homeStub(env).redeemSigninLink(token) : null;
+    if (!session) return expiredLink();
+    await rememberOrigin(env, origin);
+    return new Response(null, { status: 303, headers: { location: "/?signed-in", "set-cookie": sessionCookie(url, session), "cache-control": "no-store" } });
   }
   if (path === "/auth/sign-out" && method === "POST") {
     if (!sameOrigin(request)) return json({ error: "Bad origin" }, 403);

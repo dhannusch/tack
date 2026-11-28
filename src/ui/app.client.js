@@ -25,6 +25,10 @@
     clearTimeout(toastTimer);
     toastTimer = setTimeout(() => el.classList.remove("show"), 2200);
   };
+  if (new URLSearchParams(location.search).has("signed-in")) {
+    history.replaceState(null, "", location.pathname);
+    setTimeout(() => toast("You're signed in on this browser"), 300);
+  }
   const ago = (t) => {
     if (!t) return "";
     const s = Math.max(1, Math.round((Date.now() - t) / 1000));

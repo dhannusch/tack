@@ -21,6 +21,15 @@ Ask your agent:
 
 Agents with a Cloudflare connector, such as Grok Bot's, can install it in one call, with no command line. When it's done, your agent sends you a link to sign in. Anyone with a shell can run `node scripts/install-node.mjs` instead. See [AGENTS.md](AGENTS.md).
 
+## Put Tack on your phone
+
+Tack works as an app on your home screen.
+
+- **iPhone:** open your Tack in Safari, tap **Share**, then **Add to Home Screen**.
+- **Android:** open your Tack in Chrome, tap **⋮**, then **Add to Home screen** or **Install app**.
+
+On iPhone the home-screen app keeps its own sign-in, separate from Safari. The first time you open it, ask your agent for a sign-in link, copy it, and paste it into the box on the sign-in screen.
+
 ## Works with your agent
 
 Tack doesn't depend on one assistant. Any agent that can do one of these can use it:

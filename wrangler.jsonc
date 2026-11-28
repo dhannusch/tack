@@ -12,7 +12,7 @@
     ]
   },
   // The browser code for Tack's own pages is plain JavaScript, bundled as text.
-  "rules": [{ "type": "Text", "globs": ["**/*.client.js"], "fallthrough": true }],
+  "rules": [{ "type": "Text", "globs": ["**/*.client.js"], "fallthrough": true }, { "type": "Data", "globs": ["**/*.png"], "fallthrough": true }],
   "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Home", "Board"] }],
   "vars": {
     // Where tack content is served from. Set by the installer to the content Worker's address,

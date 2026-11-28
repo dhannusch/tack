@@ -166,4 +166,8 @@ button { font: inherit; color: inherit; }
 .signin > div { max-width: 420px; display: flex; flex-direction: column; gap: 10px; align-items: center; }
 .signin h1 { margin: 8px 0 0; font-size: 24px; letter-spacing: -.02em; }
 .signin p { margin: 0; color: var(--mut); }
+.paste { margin-top: 28px; padding-top: 22px; border-top: 1px solid var(--line); width: 100%; display: flex; flex-direction: column; gap: 10px; font-size: 13px; color: var(--mut); }
+.paste > div { display: flex; gap: 8px; }
+.paste input { flex: 1; min-width: 0; font: inherit; font-size: 14px; color: var(--fg); background: var(--surf); border: 1px solid var(--line); border-radius: 10px; padding: 8px 12px; }
+.paste input:focus { outline: 2px solid var(--sig); outline-offset: 1px; }
 `;

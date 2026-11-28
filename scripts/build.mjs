@@ -27,7 +27,7 @@ const common = {
   minify: true,
   legalComments: "none",
   external: ["cloudflare:workers"],
-  loader: { ".client.js": "text" },
+  loader: { ".client.js": "text", ".png": "binary" },
   mainFields: ["module", "main"],
   conditions: ["workerd", "worker", "import"],
 };

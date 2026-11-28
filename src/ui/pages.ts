@@ -27,6 +27,9 @@ function page(title: string, config: PageConfig | null, body = "", status = 200,
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="referrer" content="same-origin">
 <title>${esc(title)}</title><link rel="icon" href="${FAVICON}">${FONTS}
+<link rel="manifest" href="/manifest.webmanifest"><link rel="apple-touch-icon" href="/apple-touch-icon.png">
+<meta name="apple-mobile-web-app-title" content="Tack"><meta name="mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)"><meta name="theme-color" content="#0d0d0d" media="(prefers-color-scheme: dark)">
 <style>${APP_CSS}</style></head><body>${body || `<div id="app"></div>`}<div class="toast" id="toast" role="status"></div>
 ${config ? `<script nonce="${nonce}">window.__TACK__=${JSON.stringify(config).replace(/</g, "\\u003c")};</script><script nonce="${nonce}">${CLIENT_JS}</script>` : ""}
 </body></html>`;
@@ -74,7 +77,9 @@ export function messagePage(title: string, body: string, status = 404): Response
 export function signedOutPage(): Response {
   return page("Sign in · Tack", null, `<div class="signin"><div>${PIN}<h1>Sign in to Tack</h1>
 <p>Ask your agent for a sign-in link. It works once and lasts 30 minutes.</p>
-<p class="mono" style="font-size:12.5px;margin-top:8px">"Send me a Tack sign-in link"</p></div></div>`, 401);
+<p class="mono" style="font-size:12.5px;margin-top:8px">"Send me a Tack sign-in link"</p>
+<form method="post" action="/auth/paste" class="paste"><label for="link">Using Tack from your home screen? Paste the link here.</label>
+<div><input id="link" name="link" type="url" placeholder="https://…/auth/…" autocomplete="off" required><button class="btn primary" type="submit">Sign in</button></div></form></div></div>`, 401);
 }
 
 /** A sign-in link's page. Signing in takes a press, so link previews in chat apps can't use the link up. */

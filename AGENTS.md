@@ -57,7 +57,7 @@ The token needs **Workers Scripts: Edit**. Wrangler also works: `npx wrangler de
 
 ## After installing
 
-1. **Let the person in.** Send them `sign_in_url`. It works once and lasts 30 minutes. If it was null, wait for `https://tack.<subdomain>.workers.dev/health` to answer, then call `sign_in_link` and send them that link. New `workers.dev` addresses can take a few minutes to answer.
+1. **Let the person in.** Send them `sign_in_url`. It works once and lasts 30 minutes. If it was null, wait for `https://tack.<subdomain>.workers.dev/health` to answer, then call `sign_in_link` and send them that link. New `workers.dev` addresses can take a few minutes to answer. Tell them they can add Tack to their phone's home screen. On iPhone the home-screen app signs in separately: they paste a fresh sign-in link into the box on its sign-in screen.
 2. **Connect yourself.** Add a remote MCP server at `https://tack.<subdomain>.workers.dev/mcp` with the header `Authorization: Bearer <admin_key>`. If you can't use MCP, every tool is also `POST /api/v1/<tool>` with the same header. The operations are listed in `/openapi.json`.
 3. **Set how Tack wakes you.** Call `connect_wakeup` with your name and either `method: "webhook"` and the URL of a trigger that starts a run for you, or `method: "checkin"` if you'll call `read_responses` on a schedule.
 4. **Say hello.** Call `tack_guide`, then make a "Welcome" board with one page that shows what you can do with Tack, and send the person its link.
