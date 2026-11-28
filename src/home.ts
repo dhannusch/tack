@@ -391,11 +391,20 @@ export class Home extends DurableObject<Env> {
     return token;
   }
 
+  private signinLinkLive(hash: string): boolean {
+    const link = this.one<{ expires_at: number; used_at: number | null }>("SELECT expires_at, used_at FROM signin_links WHERE token_hash = ?", hash);
+    return !!link && !link.used_at && link.expires_at >= now();
+  }
+
+  /** Whether a link would still sign in, without spending it. */
+  async peekSigninLink(token: string): Promise<boolean> {
+    return this.signinLinkLive(await sha256Hex(token));
+  }
+
   /** Spends a one-time link and returns a new session token, or null. */
   async redeemSigninLink(token: string): Promise<string | null> {
     const hash = await sha256Hex(token);
-    const link = this.one<{ expires_at: number; used_at: number | null }>("SELECT expires_at, used_at FROM signin_links WHERE token_hash = ?", hash);
-    if (!link || link.used_at || link.expires_at < now()) return null;
+    if (!this.signinLinkLive(hash)) return null;
     this.sql.exec("UPDATE signin_links SET used_at = ? WHERE token_hash = ?", now(), hash);
     const session = randomToken(32);
     this.sql.exec("INSERT INTO sessions (id_hash, created_at, expires_at) VALUES (?, ?, ?)", await sha256Hex(session), now(), now() + hours(24 * 90));

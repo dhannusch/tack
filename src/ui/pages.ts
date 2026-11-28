@@ -77,6 +77,13 @@ export function signedOutPage(): Response {
 <p class="mono" style="font-size:12.5px;margin-top:8px">"Send me a Tack sign-in link"</p></div></div>`, 401);
 }
 
+/** A sign-in link's page. Signing in takes a press, so link previews in chat apps can't use the link up. */
+export function signInPage(): Response {
+  return page("Sign in · Tack", null, `<div class="signin"><div>${PIN}<h1>Sign in to Tack</h1>
+<p>This link works once. Press Sign in to use it on this browser.</p>
+<form method="post" style="margin-top:8px"><button class="btn primary" type="submit">Sign in</button></form></div></div>`);
+}
+
 /** The owner approves an OAuth client. The form posts back to Tack, which redirects to the client, so form-action allows it. */
 export function approvePage(o: { name: string; returnHost: string; fields: Record<string, string> }): Response {
   const hidden = Object.entries(o.fields).map(([k, v]) => `<input type="hidden" name="${esc(k)}" value="${esc(v)}">`).join("");

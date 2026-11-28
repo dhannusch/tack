@@ -8,7 +8,7 @@ import { OPS, runOp } from "./ops";
 import { serveContent, contentUrl, contentOrigin } from "./content";
 import { connectDoc, GUIDE, llmsTxt } from "./guide";
 import { KIT_CSS } from "./kit";
-import { boardPage, tackPage, homePage, settingsPage, messagePage, signedOutPage } from "./ui/pages";
+import { boardPage, tackPage, homePage, settingsPage, messagePage, signedOutPage, signInPage } from "./ui/pages";
 
 export { Home } from "./home";
 export { Board } from "./board";
@@ -90,9 +90,12 @@ async function route(request: Request, env: Env, ctx: ExecutionContext, url: URL
 
   // Sign-in
   const auth = path.match(/^\/auth\/([A-Za-z0-9_-]{20,})$/);
-  if (auth && method === "GET") {
+  const expiredLink = () => messagePage("This sign-in link has expired", "Ask your agent for a new one. Links work once and last 30 minutes.", 410);
+  if (auth && method === "GET") return (await homeStub(env).peekSigninLink(auth[1])) ? signInPage() : expiredLink();
+  if (auth && method === "POST") {
+    if (!sameOrigin(request)) return messagePage("This request didn't come from Tack", "Open your sign-in link again and press Sign in.", 403);
     const session = await homeStub(env).redeemSigninLink(auth[1]);
-    if (!session) return messagePage("This sign-in link has expired", "Ask your agent for a new one. Links work once and last 30 minutes.", 410);
+    if (!session) return expiredLink();
     await rememberOrigin(env, origin);
     return new Response(null, { status: 303, headers: { location: "/", "set-cookie": sessionCookie(url, session), "cache-control": "no-store" } });
   }

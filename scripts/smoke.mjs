@@ -249,7 +249,10 @@ async function oauthChecks() {
 
   await check("owner signs in with a sign_in_link", async () => {
     const link = await tool("sign_in_link");
-    const res = await http(link.url, { redirect: "manual" });
+    const page = await http(link.url, { redirect: "manual" });
+    expect(page.status === 200, `the sign-in page answered ${page.status}`);
+    expect(/<form method="post"/.test(await page.text()), "the sign-in page has no Sign in form");
+    const res = await http(link.url, { method: "POST", headers: { origin: app.origin }, redirect: "manual" });
     expect(res.status >= 300 && res.status < 400, `sign-in answered ${res.status}`);
     cookie = cookieFrom(res);
     expect(cookie, "sign-in set no cookie");

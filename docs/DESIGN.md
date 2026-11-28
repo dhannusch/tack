@@ -352,7 +352,7 @@ Rules:
 2. **Sandbox.** Tack documents carry `Content-Security-Policy: sandbox allow-scripts allow-forms allow-popups allow-modals allow-downloads`, which gives them no origin at all. The viewer's iframe uses the same sandbox.
 3. **Signed, expiring content URLs.** The viewer receives content URLs signed for one tack version and valid for a short time, and refreshes them as needed. A copied inner URL stops working.
 4. **No credentials in tacks.** Tacks reach Tack only through the viewer's message bridge, which checks the sender and enforces the link's access level.
-5. **Owner sign-in with passkeys.** First sign-in uses a one-time link from the agent. Session cookies are `__Host-` prefixed, HttpOnly, Secure and SameSite=Lax. State-changing requests check the Origin header.
+5. **Owner sign-in with passkeys.** First sign-in uses a one-time link from the agent. The link opens a page with a Sign in button, and only pressing it spends the link, so link previews in chat apps can't use it up. Session cookies are `__Host-` prefixed, HttpOnly, Secure and SameSite=Lax. State-changing requests check the Origin header.
 6. **Agents:** OAuth or hashed per-agent keys, as in 9.4. Each agent can be limited to certain boards.
 7. **Share links:** 128 random bits, stored hashed, scoped to a board or tack, with access level and expiry, revocable, and rate limited.
 8. **Signed webhooks**, as in section 10.
