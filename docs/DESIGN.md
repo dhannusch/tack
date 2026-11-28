@@ -73,7 +73,7 @@ The design canvas with every screen lives outside this repo (see the project not
 
 ### 5.1 Board
 
-- **Header:** board title, a one-line description written by the agent, presence (who is here right now, including the agent while it is working), Activity and Share.
+- **Header:** board title, a one-line description written by the agent (the owner can edit both, and names a board they make), presence (who is here right now, including the agent while it is working), Activity and Share.
 - **Needs you:** always first. Any tack whose card asks a question appears here with a short label such as "Pick one" or "Approve".
 - **Sections:** optional, created by the agent or the owner, for example Plans and Saved.
 - **Cards:** a live preview of the real tack, the title, the kind, and one status line. When the agent is working on a tack, the card says what it is doing ("Grok is adding reviews") with a small animated indicator.
@@ -82,7 +82,8 @@ The design canvas with every screen lives outside this repo (see the project not
 
 ### 5.2 Opened tack
 
-- The tack's content fills the screen. Tack adds only a thin top bar: back to the board, title, version, previous and next, Share.
+- The tack's content fills the screen. Tack adds only a thin top bar: back to the board, title, version, previous and next, Share, and for the owner a More menu: Rename, Move (to another section or board), Open on its own, Remove. Cards on a board offer the same menu on hover.
+- Removing a tack archives it and shows a toast with Undo. Previous and next follow the board's order.
 - Desktop adds a side panel with three tabs: Responses, Activity and Versions.
 - Phone: swipe left and right between tacks, swipe down or tap the close button to return to the board. Swipes can be interrupted and follow the finger.
 - **The loop:** after a response, the panel shows three steps: "You picked X", then "Grok got it" (with how it was woken), then Grok's reply. If the agent hasn't picked the response up after a while, the step says so and offers "Remind Grok".
@@ -123,7 +124,7 @@ People who open a share link need no account.
 - **Type:** Geist for all interface text; Geist Mono only for addresses, IDs and code. A tight scale; headings 600, body 400 to 500.
 - **Surfaces:** white cards with a 1px outline that darkens on hover. Generous radius (14 to 16px on cards). No drop shadows except on floating sheets. No colored stripes on card edges, no labels stacked above headings, no grids of identical icon cards.
 - **Motion:** 150 to 250ms, strong ease-out curves, a slight shrink on press, no entrance animations on page load. Everything respects reduced motion.
-- **Themes:** light and dark, following the system by default, both designed rather than inverted.
+- **Themes:** light and dark, following the system by default, both designed rather than inverted. Settings has a Light, Dark or System switch, kept per browser.
 - **Touch:** every control at least 44px on phones.
 - **Browser details:** selection color, focus rings and numerals in tables are styled, not left at browser defaults.
 

@@ -8,6 +8,7 @@ export const INSTRUCTIONS = `Tack is the person's private canvas. Whenever an an
 - Tacks talk back. In a page, tack.send(type, data) or a button with data-tack-send sends a response; card.ask puts the tack under "Needs you". Responses reach you through read_responses. Reply with reply so the person sees what you did.
 - tack.state is shared, saved data for a page. set_state from your side updates open pages live: a cheap way to refresh data.
 - Use edit_tack for small changes, set_status while you work on something slow, and expires_in_hours for throwaway tacks.
+- The person can rename, move and remove tacks too. If a tack isn't where you left it, get_board and list_boards show where things are now.
 - Read tack_guide once before your first tack in a conversation.`;
 
 export const GUIDE = `# Making great tacks
