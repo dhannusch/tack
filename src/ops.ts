@@ -1,5 +1,6 @@
 import { type Env, bad, boardStub, homeStub, randomId, expiryFrom, notFound } from "./util";
-import { type Actor, KINDS, bytesToB64 } from "./board";
+import { type Actor, KINDS, FREEFORM, bytesToB64 } from "./board";
+import { contentUrl } from "./content";
 import { PRIMARY_AGENT } from "./home";
 import { GUIDE } from "./guide";
 import { newWebhookSecret } from "./wake";
@@ -48,7 +49,11 @@ const files = {
 const urls = (origin: string, b: string, t?: string) => (t ? `${origin}/b/${b}/t/${t}` : `${origin}/b/${b}`);
 
 async function withUrl(info: any, ctx: OpContext, board: string) {
-  return { ...info, board_id: board, url: urls(ctx.origin, board, info.id) };
+  const [{ title: board_title }, preview_url] = await Promise.all([
+    boardStub(ctx.env, board).boardInfo(),
+    FREEFORM.includes(info.kind) ? contentUrl(ctx.env, ctx.origin, board, info.id, info.version) : null,
+  ]);
+  return { ...info, board_id: board, board_title, url: urls(ctx.origin, board, info.id), preview_url };
 }
 
 export const OPS: Record<string, Op> = {
