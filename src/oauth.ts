@@ -171,7 +171,7 @@ const isLoopback = (host: string) => host === "localhost" || host === "127.0.0.1
 
 // ---- authorization -------------------------------------------------------------
 
-/** Problems with the client or redirect show a page; anything later goes back to the client. */
+/** Problems with the client or redirect show a page. Anything later goes back to the client only if the owner approved it before, so Tack never redirects for a stranger. */
 async function parseAuthRequest(p: URLSearchParams, env: Env, origin: string): Promise<AuthRequest | Response> {
   const clientId = p.get("client_id");
   const client = clientId ? await resolveClient(env, clientId) : null;
@@ -181,7 +181,9 @@ async function parseAuthRequest(p: URLSearchParams, env: Env, origin: string): P
     return messagePage("This app can't connect", "It asked to return to an address it didn't register.", 400);
   }
   const state = p.get("state");
-  const fail = (error: string, description: string) => redirectTo(redirectUri, { error, error_description: description, state, iss: origin });
+  const fail = async (error: string, description: string) => (await homeStub(env).isApprovedClient(client.client_id))
+    ? redirectTo(redirectUri, { error, error_description: description, state, iss: origin })
+    : messagePage("This app can't connect", `Its request was wrong: ${description}. Start connecting again from the app.`, 400);
   if (p.get("response_type") !== "code") return fail("unsupported_response_type", "response_type must be code");
   const challenge = p.get("code_challenge") ?? "";
   if (!PKCE_VALUE.test(challenge)) return fail("invalid_request", "code_challenge is required");
@@ -194,9 +196,9 @@ async function parseAuthRequest(p: URLSearchParams, env: Env, origin: string): P
 const signInFirst = () => messagePage("Sign in to Tack first", "Ask your agent for a sign-in link, open it, then reload this page.", 401);
 
 async function showApproval(url: URL, env: Env, session: OwnerCheck): Promise<Response> {
+  if (!(await session.owner())) return signInFirst();
   const req = await parseAuthRequest(url.searchParams, env, url.origin);
   if (req instanceof Response) return req;
-  if (!(await session.owner())) return signInFirst();
   const fields = Object.fromEntries(AUTH_PARAMS.flatMap((k) => (url.searchParams.has(k) ? [[k, url.searchParams.get(k)!]] : [])));
   return approvePage({ name: req.client.name, returnHost: new URL(req.redirect_uri).host, fields });
 }

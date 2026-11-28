@@ -259,6 +259,10 @@ export class Home extends DurableObject<Env> {
     return row && { ...row, redirect_uris: JSON.parse(row.redirect_uris) };
   }
 
+  isApprovedClient(clientId: string): boolean {
+    return !!this.one<{ approved_at: number | null }>("SELECT approved_at FROM oauth_clients WHERE client_id = ?", clientId)?.approved_at;
+  }
+
   /** The owner approved this client: record it, give it an agent, and issue a one-time code. */
   async authorizeClient(client: OAuthClient, request: { redirect_uri: string; code_challenge: string; resource: string | null }): Promise<string> {
     const code = randomToken(32);
