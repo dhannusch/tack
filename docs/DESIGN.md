@@ -108,7 +108,7 @@ People who open a share link need no account.
 
 ### 5.5 Settings
 
-- **Agents:** one row per agent, showing how it connects (MCP connector or web API), how it wakes up (webhook, email or scheduled check-in), the last wake-up and whether it was delivered, and which boards it can reach. A "Technical details" disclosure holds addresses and signing information. When an agent's webhook needs a key it can't pass on, the agent sends only the address (`connect_wakeup` with `needs_key`), and home, boards and Settings ask the owner to paste the key once. The owner can also set up or edit a webhook by hand: an https address, the key, and optionally one header of their own. Keys and header values are never shown again. Saving sends a test wake-up and keeps the webhook only if its service answers. Below the list: a prompt to paste into any agent to connect it.
+- **Agents:** one row per agent, showing how it connects (MCP connector or web API), how it wakes up (webhook, email or scheduled check-in), the last wake-up and whether it was delivered, and which boards it can reach. A "Technical details" disclosure holds addresses and signing information. When an agent's webhook needs a key it can't pass on, the agent sends only the address (`connect_wakeup` with `needs_key`), and home, boards and Settings ask the owner to paste the key once. The owner can also set up or edit a webhook by hand: an https address, the key, and optionally one header of their own. Keys and header values are never shown again. Saving sends a test wake-up and keeps the webhook only if its service answers. For an agent whose product Tack knows, the webhook sheets offer "Use this for all my Grok Bot agents", and the other agents of that product show "Through Roky's webhook". Each card names the agent's product and, until the agent finishes onboarding with the person, how far it got ("Set up: 3 of 5"). Below the list: a prompt to paste into any agent to connect it.
 - **Sharing and links**, **Sign-in and passkeys**, **Domain**, **Storage** (with a clear note when R2 needs turning on), **Updates**.
 
 ### 5.6 First run
@@ -116,7 +116,7 @@ People who open a share link need no account.
 1. The person asks their agent to install Tack.
 2. The agent deploys it and sends the person a one-time sign-in link.
 3. The person opens it and saves a passkey. That's the only account step.
-4. The agent connects itself and turns on wake-ups.
+4. The agent connects itself and calls `onboard`, which walks the person through a few plain questions suited to the agent's product: what to call it, how it hears about their answers, a Welcome board, Tack on their phone, and whether new bots join too.
 5. Tack opens on an empty Home that explains what will appear and suggests a first thing to ask the agent for.
 
 ### 5.7 Visual design
@@ -261,7 +261,7 @@ Inside each Board object (SQLite):
 ```
 board        (id, title, description, sections_json, created_at, updated_at, expires_at)
 tacks         (id, section, position, kind, title, entry, version, status_text, status_at,
-              card_summary, card_ask, card_ask_label, created_by, created_at, updated_at,
+              card_summary, card_ask, card_ask_label, bot, created_by, created_at, updated_at,
               expires_at, archived_at)
 versions     (tack_id, version, files_json, note, created_by, created_at, thumbnail_key)
 blobs        (key, body)                        -- small files and thumbnails
@@ -277,7 +277,8 @@ Inside the Home object:
 ```
 boards       (id, title, tack_count, needs_you_count, updated_at, expires_at)
 agents       (id, name, connects_via, credential_hash, oauth_client_id,
-              wake_method, wake_target, wake_secret, board_scope_json, created_at, last_seen_at)
+              wake_method, wake_target, wake_secret, wake_shared, platform, client_name,
+              onboarding_json, board_scope_json, created_at, last_seen_at)
 shares       (token_hash, board_id, tack_id, access, label, created_at, expires_at,
               last_opened_at, open_count, revoked_at)
 passkeys     (id, public_key, sign_count, created_at)
@@ -295,6 +296,7 @@ Remote MCP over Streamable HTTP at `/mcp`.
 
 | Tool | Purpose |
 |---|---|
+| `onboard` | The setup walk-through for the agent's product: plain questions for the person, options with the exact calls for each answer, and the person's progress |
 | `tack_guide` | The guide: kinds, runtime, design advice |
 | `list_boards`, `create_board`, `update_board` | Boards and their sections: add, order, rename and delete |
 | `tack` | Create a tack of any kind on a board (content or files, title, section, expiry, card summary or question) |
@@ -347,7 +349,9 @@ Rules:
 - **Signing.** Webhooks follow the Standard Webhooks format, with an HMAC signature, ID and timestamp, and also carry a GitHub-style X-Hub-Signature-256. A key the owner pasted is the signing secret and also goes out as Authorization: Bearer. Any header the receiving service requires is added.
 - **Retries.** With backoff for up to 24 hours. Every attempt is logged and visible in Settings.
 - **Routing.** Each board can name the agent that should be woken. The default is the agent that made the board.
-- **Setup.** The agent registers its own wake-up method during install (`connect_wakeup` in setup), so the person never configures it by hand. The one exception is a key the agent can't pass on: the person pastes it once.
+- **Sharing.** One agent's webhook can wake all the agents of its product that have no webhook of their own, so a person with several Grok Bot bots pastes one key, not one per bot. An agent's own webhook comes first, and an agent that asked not to be woken isn't. Each wake-up names the agent it's for (`for_agent`) and, when it goes through another agent's webhook, says to pass it on.
+- **Bots.** When several bots share one connection, each passes its own name as `bot` on boards and tacks. Cards say "by Scout", and wake-ups about those tacks say they're for Scout.
+- **Setup.** The agent registers its own wake-up method during onboarding (`connect_wakeup`), so the person never configures it by hand. The one exception is a key the agent can't pass on: the person pastes it once.
 
 ## 11. Security
 
