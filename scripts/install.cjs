@@ -10,16 +10,18 @@
  *     request,                          // (method, path, body?) => parsed Cloudflare API JSON
  *     appJs, contentJs,                 // bundle sources; fetched from releaseBase if left out
  *     releaseBase,                      // e.g. "https://github.com/<owner>/tack/releases/latest/download"
+ *     waitSeconds,                      // how long a fresh install waits for Tack to answer (default 90)
  *   });
  *
  * `request` receives paths like "/accounts/<id>/workers/scripts/tack" and a body that is a plain
  * object (send as JSON) or FormData (send as multipart). It returns the API's JSON envelope.
  *
  * Fresh install: creates both Workers, their Durable Objects, turns on their workers.dev
- * addresses and generates TACK_ADMIN_KEY. Returns the key once: it is the installing agent's key.
+ * addresses and generates TACK_ADMIN_KEY. Returns the key once. It is the installing agent's key.
+ * Then waits for the new address to answer and returns a sign-in link for the person as sign_in_url.
  * Update: replaces the code and keeps the existing secret and data.
  */
-async function installTack({ accountId, request, appJs, contentJs, releaseBase, appName = "tack", contentName = "tack-content", compatibilityDate = "2026-11-01" }) {
+async function installTack({ accountId, request, appJs, contentJs, releaseBase, appName = "tack", contentName = "tack-content", compatibilityDate = "2026-11-01", waitSeconds = 90 }) {
   const steps = [];
   const ok = (res, what) => {
     if (!res || res.success === false) {
@@ -88,19 +90,46 @@ async function installTack({ accountId, request, appJs, contentJs, releaseBase, 
   ok(await request("PUT", `${base}/scripts/${contentName}`, moduleForm(contentMeta, "tack-content.js", contentJs)), "Deployed the content Worker");
   ok(await request("POST", `${base}/scripts/${contentName}/subdomain`, { enabled: true, previews_enabled: false }), "Turned on the content address");
 
+  // 6. Fresh install: wait for the new address to answer, then make the person's sign-in link.
+  let signInUrl = null;
+  if (fresh && typeof fetch === "function") {
+    const until = Date.now() + waitSeconds * 1000;
+    while (!signInUrl && Date.now() < until) {
+      try {
+        const health = await fetch(`${appUrl}/health`, { signal: AbortSignal.timeout(10_000) });
+        if (health.ok) {
+          const res = await fetch(`${appUrl}/api/v1/sign_in_link`, {
+            method: "POST",
+            headers: { authorization: `Bearer ${adminKey}`, "content-type": "application/json" },
+            body: "{}",
+            signal: AbortSignal.timeout(10_000),
+          });
+          signInUrl = (await res.json()).result?.url ?? null;
+        }
+      } catch {
+        // Not answering yet.
+      }
+      if (!signInUrl) await new Promise((r) => setTimeout(r, Math.min(5_000, until - Date.now())));
+    }
+    if (signInUrl) steps.push("Made a sign-in link");
+  }
+
+  const signInStep = signInUrl
+    ? "Give the person sign_in_url so they can open their Tack. It works once and lasts 30 minutes."
+    : `Tack isn't answering yet. New workers.dev addresses can take a few minutes. Once ${appUrl}/health answers, call sign_in_link and give the link to the person.`;
   return {
     fresh,
     app_url: appUrl,
     content_url: contentUrl,
     mcp_url: `${appUrl}/mcp`,
     admin_key: adminKey,
+    sign_in_url: signInUrl,
     steps,
     next: fresh
       ? [
+          signInStep,
           `Add Tack to yourself as an MCP connector at ${appUrl}/mcp with the header "Authorization: Bearer <admin_key>" (or use the web API at ${appUrl}/api/v1/...).`,
           "Call connect_wakeup to set how Tack wakes you.",
-          "Call sign_in_link and give the link to the person, so they can open their Tack.",
-          "New workers.dev addresses can take a minute or two to start answering.",
         ]
       : ["Tack was updated. Your boards, agents and links are unchanged."],
   };

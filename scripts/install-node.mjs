@@ -38,3 +38,4 @@ const result = await installTack({
 });
 console.log(JSON.stringify(result, null, 2));
 if (result.admin_key) console.log("\nKeep the admin_key somewhere safe. It is shown only once.");
+if (result.sign_in_url) console.log(`\nOpen this link to sign in. It works once and lasts 30 minutes.\n${result.sign_in_url}`);
