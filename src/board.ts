@@ -994,11 +994,11 @@ export class Board extends DurableObject<Env> {
     const pending = this.all<ResponseRow>("SELECT * FROM responses WHERE delivered_at IS NULL AND picked_up_at IS NULL AND delivery_note = 'waiting'");
     if (!pending.length) return;
     const agentId = this.meta("agent_id") ?? PRIMARY_AGENT;
-    const agent = await homeStub(this.env).getAgent(agentId);
+    const { agent, hook } = await homeStub(this.env).wakeTarget(agentId);
     const method = agent?.wake_method ?? "checkin";
     const ids = pending.map((p) => p.id);
     const mark = (note: string) => this.sql.exec("UPDATE responses SET delivery_note = ? WHERE id IN (SELECT value FROM json_each(?))", note, JSON.stringify(ids));
-    if (method !== "webhook" || !agent?.wake_url) {
+    if (!hook) {
       mark(method === "none" ? "manual" : "checkin");
       return;
     }
@@ -1018,22 +1018,22 @@ export class Board extends DurableObject<Env> {
       this.sql.exec("UPDATE deliveries SET status = 'failed', last_error = 'Its responses were removed' WHERE id = ?", deliveryId);
       return;
     }
-    const agent = await homeStub(this.env).getAgent(d.agent_id);
-    // While this waited to retry, the agent stopped taking webhooks or started waiting for its key.
-    // Its responses wait the way startWake leaves them for an agent that isn't woken by webhook.
-    if (agent && agent.wake_method !== "webhook") {
+    const { agent, hook } = await homeStub(this.env).wakeTarget(d.agent_id);
+    // While this waited to retry, the agent stopped taking webhooks, started waiting for its key, or
+    // lost the webhook it shared. Its responses wait the way startWake leaves them for such an agent.
+    if (agent && !hook) {
       this.sql.exec("UPDATE deliveries SET status = 'failed', last_error = 'The agent no longer takes webhooks' WHERE id = ?", deliveryId);
       this.sql.exec("UPDATE responses SET delivery_note = ? WHERE id IN (SELECT value FROM json_each(?))", agent.wake_method === "none" ? "manual" : "checkin", JSON.stringify(ids));
       return;
     }
     const rows = ids.map((id) => this.responseView(id));
     const info = this.boardInfo();
-    const result = agent ? await deliverWake(this.env, agent, info, rows, `${this.meta("id")}-${deliveryId}`) : { ok: false, error: "Agent no longer exists" };
+    const result = agent && hook ? await deliverWake(this.env, agent, hook, info, rows, `${this.meta("id")}-${deliveryId}`) : { ok: false, error: "Agent no longer exists" };
     const attempts = d.attempts + 1;
     if (result.ok) {
       this.sql.exec("UPDATE deliveries SET status = 'delivered', attempts = ?, delivered_at = ?, last_error = NULL WHERE id = ?", attempts, now(), deliveryId);
       this.sql.exec("UPDATE responses SET delivered_at = ?, delivery_note = 'webhook' WHERE id IN (SELECT value FROM json_each(?))", now(), JSON.stringify(ids));
-      this.log({ kind: "owner", id: "system", name: "Tack" }, `woke ${agent!.name} by webhook`, rows[0]?.tack_id ?? null);
+      this.log({ kind: "owner", id: "system", name: "Tack" }, hook!.id === agent!.id ? `woke ${agent!.name} by webhook` : `woke ${agent!.name} through ${hook!.name}'s webhook`, rows[0]?.tack_id ?? null);
     } else if (attempts >= RETRY_MS.length || !agent) {
       this.sql.exec("UPDATE deliveries SET status = 'failed', attempts = ?, last_error = ? WHERE id = ?", attempts, result.error ?? null, deliveryId);
       this.sql.exec("UPDATE responses SET delivery_note = 'failed' WHERE id IN (SELECT value FROM json_each(?))", JSON.stringify(ids));

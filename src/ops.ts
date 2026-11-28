@@ -4,8 +4,8 @@ import { type Actor, KINDS, FREEFORM, bytesToB64, transferTack } from "./board";
 import { contentUrl } from "./content";
 import { type Agent, PRIMARY_AGENT, DEFAULT_AGENT_NAME, sharedWake, wakeHook } from "./home";
 import { GUIDE } from "./guide";
-import { newWebhookSecret } from "./wake";
-import { PLATFORMS, PLATFORM_IDS, detectPlatform, isPlatformId } from "./platforms";
+import { newWebhookSecret, webhookAddressOk } from "./wake";
+import { PLATFORMS, PLATFORM_IDS, detectPlatform, isPlatformId, sharesWake } from "./platforms";
 import { STEPS, onboardingProgress, onboardingSteps, platformSummary, readOnboarding } from "./onboarding";
 
 // Every agent operation, defined once. The MCP server lists these as tools and the web API exposes
@@ -49,7 +49,7 @@ const files = {
   }, ["path", "content"]),
 };
 
-const WAKE_METHODS = ["webhook", "checkin", "none"];
+const WAKE_METHODS = ["webhook", "checkin", "none", "shared"];
 
 /** What onboard returns: the platform, the person's progress, and every step with its options and calls. */
 function onboardingGuide(agent: Agent, agents: Agent[], ctx: OpContext, bot: string | null, saidPlatform: boolean) {
@@ -349,40 +349,68 @@ export const OPS: Record<string, Op> = {
   },
 
   connect_wakeup: {
-    description: "Tell Tack how to wake you when the person responds. method 'webhook' needs url (for example a routine's trigger address) and optionally headers your service needs. If that address needs a key you can't pass on, add needs_key: true: Tack keeps the address and returns a link for the person to paste the key, and until they do, responses wait as with checkin. 'checkin' means you'll call read_responses on your own schedule. Returns the secret Tack signs webhooks with. To change only your name, send name alone: your wake-up and its secret stay as they are.",
+    description: "Tell Tack how to wake you when the person responds. method 'webhook' needs url (for example a routine's trigger address) and optionally headers your service needs. If that address needs a key you can't pass on, add needs_key: true: Tack keeps the address and returns a link for the person to paste the key, and until they do, responses wait as with checkin. 'checkin' means you'll call read_responses on your own schedule. 'shared' means another agent of your product shares its webhook: Tack wakes it with a note that the answer is for you. share_with_platform: true (with webhook, or alone) makes your webhook wake the person's other agents of your product that have none of their own; ask the person first. Returns the secret Tack signs webhooks with. To change only your name, send name alone: your wake-up and its secret stay as they are.",
     input: obj({
       name: str("Your name as the person knows you, such as Grok"),
       method: str("How to wake you", { enum: WAKE_METHODS }),
       url: str("Webhook address"),
       headers: { type: "object", description: "Extra headers to send, such as an Authorization header your service requires" },
       needs_key: { type: "boolean", description: "With webhook: the address needs a key you can't send, so the person pastes it in Tack" },
+      share_with_platform: { type: "boolean", description: "Your webhook also wakes the person's other agents of your product that have no webhook of their own. False stops that." },
     }),
     run: async (a, ctx) => {
       if (ctx.actor.kind !== "agent") throw bad("Only agents can set this");
       const name = a.name === undefined ? undefined : String(a.name).trim().slice(0, 60) || undefined;
+      const share = a.share_with_platform;
+      if (share !== undefined && typeof share !== "boolean") throw bad("share_with_platform is true or false");
+      const home = homeStub(ctx.env);
+      const agents = await home.listAgents();
+      const me = agents.find((x) => x.id === ctx.actor.id);
+      if (!me) throw notFound("This agent isn't connected anymore");
+      const product = PLATFORMS[me.platform ?? "generic"] ?? PLATFORMS.generic;
+      if (share === true && !sharesWake(me.platform)) throw bad("Tack doesn't know which product you run in, so it can't tell which agents to share with. Call onboard, with platform if needed, then try again.");
+      if (share !== undefined && a.method !== undefined && a.method !== "webhook") throw bad("share_with_platform goes with method webhook");
+      const shareNote = (on: boolean) => on
+        ? `Your webhook also wakes the person's other ${product.name} agents that have no webhook of their own. Each wake-up says who it's for in for_agent and note: pass it on to that agent.`
+        : "Your webhook wakes only you now.";
       if (a.method === undefined) {
-        if (!name) throw bad("Send a name, a method, or both");
-        const agent = await homeStub(ctx.env).updateAgent(ctx.actor.id, { name });
-        return { agent: agent?.name, note: "Name updated. Your wake-up is unchanged." };
+        if (!name && share === undefined) throw bad("Send a name, a method, or both");
+        if (share === true && me.wake_method !== "webhook" && me.wake_method !== "needs_key") throw bad("Set up your webhook first: send method webhook with share_with_platform: true");
+        const agent = name ? await home.updateAgent(me.id, { name }) : me;
+        if (share !== undefined) await home.setWakeShared(me.id, share);
+        return { agent: agent?.name, ...(share !== undefined ? { shared: share, note: shareNote(share) } : { note: "Name updated. Your wake-up is unchanged." }) };
       }
       if (!WAKE_METHODS.includes(a.method)) throw bad(`method must be one of: ${WAKE_METHODS.join(", ")}`);
-      if (a.method === "webhook" && !/^https:\/\//.test(a.url ?? "")) throw bad("A webhook needs an https:// url");
+      if (a.method === "webhook" && !webhookAddressOk(a.url, ctx.origin)) throw bad("A webhook needs an https:// url");
       if (a.needs_key && a.method !== "webhook") throw bad("needs_key goes with method webhook");
+      if (a.method === "shared") {
+        const shared = sharedWake(agents, me.platform);
+        if (!shared || shared.id === me.id) throw bad(`None of the person's other ${product.name} agents shares its webhook yet. Use webhook, checkin or none.`);
+        // No wake-up of its own: wakeHook then wakes it through the shared webhook.
+        const agent = await home.updateAgent(me.id, { name, wake_method: "checkin", wake_url: null, wake_headers_json: null, wake_secret: null, wake_owner_key: 0, wake_shared: 0 });
+        return {
+          agent: agent?.name, method: "shared", wakes_through: shared.name,
+          note: `When the person answers you, Tack wakes ${shared.name}'s webhook with a note that it's for you, and ${shared.name} passes it on. If they stop sharing it, call read_responses to see what they sent.`,
+        };
+      }
       const waiting = a.method === "webhook" && a.needs_key === true;
       const secret = a.method === "webhook" && !waiting ? newWebhookSecret() : null;
-      const agent = await homeStub(ctx.env).updateAgent(ctx.actor.id, {
+      const agent = await home.updateAgent(me.id, {
         name, wake_method: waiting ? "needs_key" : a.method, wake_url: a.method === "webhook" ? a.url : null,
         wake_headers_json: a.headers ? JSON.stringify(a.headers) : null, wake_secret: secret, wake_owner_key: 0,
+        ...(a.method === "webhook" ? {} : { wake_shared: 0 as const }),
       });
+      if (share !== undefined) await home.setWakeShared(me.id, share);
+      const shared = share !== undefined ? { shared: share, shared_note: shareNote(share) } : {};
       if (waiting) {
         const link = `${ctx.origin}/settings?connect=${ctx.actor.id}`;
         return {
-          agent: agent?.name, method: "needs_key", link,
+          agent: agent?.name, method: "needs_key", link, ...shared,
           tell_the_person: `So Tack can wake me the moment you respond, open this link and paste my webhook's key: ${link}`,
           note: "Send the person tell_the_person. Tack tests the key when they save it and wakes you from then on. Until then, call read_responses to see what they sent.",
         };
       }
-      return { agent: agent?.name, method: a.method, signing_secret: secret, note: secret ? "Webhooks are signed with this secret in the Standard Webhooks format (webhook-id, webhook-timestamp, webhook-signature headers) and GitHub's (X-Hub-Signature-256). Verifying is optional." : undefined };
+      return { agent: agent?.name, method: a.method, signing_secret: secret, ...shared, note: secret ? "Webhooks are signed with this secret in the Standard Webhooks format (webhook-id, webhook-timestamp, webhook-signature headers) and GitHub's (X-Hub-Signature-256). Verifying is optional." : undefined };
     },
   },
 
@@ -401,8 +429,12 @@ export const OPS: Record<string, Op> = {
     input: obj({}),
     readOnly: true,
     run: async (_a, ctx) => {
-      const agent = await homeStub(ctx.env).getAgent(ctx.actor.id);
-      return { you: agent?.name ?? ctx.actor.name, agent_id: ctx.actor.id, primary: ctx.actor.id === PRIMARY_AGENT, wake_method: agent?.wake_method, origin: ctx.origin, version: VERSION };
+      const { agent, hook } = await homeStub(ctx.env).wakeTarget(ctx.actor.id);
+      return {
+        you: agent?.name ?? ctx.actor.name, agent_id: ctx.actor.id, primary: ctx.actor.id === PRIMARY_AGENT, wake_method: agent?.wake_method,
+        ...(agent && hook && hook.id !== agent.id ? { wakes_through: hook.name } : {}),
+        platform: agent?.platform ?? null, origin: ctx.origin, version: VERSION,
+      };
     },
   },
 };

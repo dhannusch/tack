@@ -1,7 +1,8 @@
 import { WorkerEntrypoint } from "cloudflare:workers";
 import { type Env, HttpError, json, homeStub, boardStub, safeEqual, expiryFrom, OWNER } from "./util";
 import { type Actor, transferTack } from "./board";
-import { PRIMARY_AGENT } from "./home";
+import { PRIMARY_AGENT, wakeHook } from "./home";
+import { PLATFORMS, sharesWake } from "./platforms";
 import { maskedWakeHeaders, maskedWakeKey, sendTestWake, wakeSettings, wakeUndelivered } from "./wake";
 import { handleMcp } from "./mcp";
 import { handleOAuth } from "./oauth";
@@ -179,10 +180,16 @@ async function uiApi(request: Request, env: Env, url: URL): Promise<Response> {
     const home = homeStub(env);
     if (method === "GET") {
       await home.ensurePrimary();
-      // Header values, keys and the signing secret never go to the browser.
-      const agents = (await home.listAgents()).map((agent) => {
-        const { wake_secret: _s, wake_owner_key: _k, wake_headers_json: h, ...a } = agent;
-        return { ...a, wake_headers: maskedWakeHeaders(h), wake_key: maskedWakeKey(agent) };
+      // Header values, keys and the signing secret never go to the browser, nor those of a shared webhook.
+      const all = await home.listAgents();
+      const agents = all.map((agent) => {
+        const { wake_secret: _s, wake_owner_key: _k, wake_headers_json: h, onboarding_json: _o, wake_shared, ...a } = agent;
+        const hook = wakeHook(agent, all);
+        return {
+          ...a, platform: sharesWake(agent.platform) ? { id: agent.platform, name: PLATFORMS[agent.platform].name } : null,
+          wake_shared: !!wake_shared, wake_headers: maskedWakeHeaders(h), wake_key: maskedWakeKey(agent),
+          shared_wake: hook && hook.id !== agent.id ? { from: { id: hook.id, name: hook.name }, wake_key: maskedWakeKey(hook) } : null,
+        };
       });
       return json({ agents, origin: url.origin });
     }
@@ -210,12 +217,17 @@ async function uiApi(request: Request, env: Env, url: URL): Promise<Response> {
     const home = homeStub(env);
     const agent = await home.getAgent(wake[1]);
     if (!agent) return json({ error: "That agent isn't connected anymore" }, 404);
-    const form = await request.json() as Parameters<typeof wakeSettings>[1] & { anyway?: boolean };
-    const next = wakeSettings(agent, form);
+    const form = await request.json() as Parameters<typeof wakeSettings>[1] & { anyway?: boolean; share?: boolean };
+    const next = wakeSettings(agent, form, url.origin);
     const test = next.wake_method === "webhook" && form.anyway !== true ? await sendTestWake({ ...agent, ...next }) : null;
     if (test && !test.ok) return json({ saved: false, status: test.status, error: test.error });
     await home.updateAgent(agent.id, next);
-    if (next.wake_method === "webhook") await wakeUndelivered(env, agent.id);
+    // "Use this for all my <product> agents": only for a product Tack knows, so it's clear who shares it.
+    if (next.wake_method === "webhook" && typeof form.share === "boolean" && sharesWake(agent.platform)) await home.setWakeShared(agent.id, form.share);
+    if (next.wake_method === "webhook") {
+      const all = await home.listAgents();
+      await wakeUndelivered(env, all.filter((a) => wakeHook(a, all)?.id === agent.id).map((a) => a.id));
+    }
     return json({ saved: true, status: test?.status });
   }
   if (path === "/ui/shares" && owner && method === "POST") {

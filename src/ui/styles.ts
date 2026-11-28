@@ -225,6 +225,10 @@ select.field { appearance: none; cursor: pointer; padding-right: 34px;
 .keyask { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding: 8px 8px 8px 14px; border-radius: 12px; background: var(--soft); font-size: 13.5px; font-weight: 500; }
 .keyask span { flex: 1 1 160px; min-width: 0; }
 .testrow .ok { color: var(--ok); } .testrow .bad { color: var(--bad); }
+.sharerow { display: flex; gap: 10px; align-items: flex-start; font-size: 13.5px; cursor: pointer; min-height: 44px; }
+.sharerow input { width: 18px; height: 18px; margin: 1px 0 0; flex: none; accent-color: var(--fg); }
+.sharerow b { font-weight: 500; display: block; }
+.sharerow .mut { font-size: 12.5px; }
 .fact .k { font-size: 12px; color: var(--mut); } .fact .v { font-size: 13.5px; font-weight: 500; } .fact .d { font-size: 12.5px; color: var(--mut); }
 .toast { position: fixed; left: 50%; bottom: 22px; transform: translate(-50%, 16px); opacity: 0; background: var(--fg); color: var(--bg); padding: 10px 16px; border-radius: 99px; font-weight: 500; font-size: 13px; transition: all .2s var(--ease); pointer-events: none; z-index: 60; width: max-content; max-width: calc(100vw - 32px); }
 .toast.show { opacity: 1; transform: translate(-50%, 0); }

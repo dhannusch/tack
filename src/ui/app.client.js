@@ -208,6 +208,10 @@
       out.querySelector("[data-anyway]").onclick = () => saveWebhook(agent, { ...body, anyway: true }, out, done);
     } catch (e) { out.className = "bad"; out.textContent = e.message; }
   }
+  // "Use this for all my Grok Bot agents": only for an agent whose product Tack knows.
+  const shareBox = (agent) => agent.platform ? `<label class="sharerow"><input type="checkbox" id="shareWake"${agent.wake_shared ? " checked" : ""}>
+      <span><b>Use this for all my ${esc(agent.platform.name)} agents</b><span class="mut">Your other ${esc(agent.platform.name)} agents that have no webhook of their own wake through this one too. Each wake-up says who it's for, so ${esc(agent.name)} can pass it on.</span></span></label>` : "";
+  const shareValue = (root) => { const box = root.querySelector("#shareWake"); return box ? box.checked : undefined; };
   // One paste: the agent sent its webhook address, and the key from its service is all that's missing.
   function keySheet(agent, onSaved) {
     const { scrim, close } = openSheet({ center: true });
@@ -216,6 +220,7 @@
       <div><div class="lbl">Webhook address</div><div class="addr">${esc(agent.wake_url)}</div></div>
       <div><label class="lbl" for="wakeKey">Key</label><input class="field mono" id="wakeKey" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="Paste the key">
         <p class="mut" style="margin:6px 0 0;font-size:12.5px">Tack keeps it to itself and never shows it again.</p></div>
+      ${shareBox(agent)}
       <div class="testrow" hidden><span id="wakeResult" role="status"></span></div>
       <div class="sheetfoot"><button type="button" class="btn" data-close>Cancel</button><button class="btn primary" type="submit">Save</button></div></form>`;
     const key = scrim.querySelector("#wakeKey"), submit = scrim.querySelector("[type=submit]");
@@ -224,7 +229,7 @@
       e.preventDefault();
       if (!key.value.trim()) { toast("Paste the key first"); key.focus(); return; }
       submit.disabled = true;
-      await saveWebhook(agent, { method: "webhook", url: agent.wake_url, key: key.value.trim() }, scrim.querySelector("#wakeResult"), (text) => { close(); toast(text); onSaved(); });
+      await saveWebhook(agent, { method: "webhook", url: agent.wake_url, key: key.value.trim(), share: shareValue(scrim) }, scrim.querySelector("#wakeResult"), (text) => { close(); toast(text); onSaved(); });
       submit.disabled = false;
     };
   }
@@ -1000,6 +1005,7 @@
           <div><label class="lbl" for="hdrValue">Value</label><input class="field" id="hdrValue" autocomplete="off" spellcheck="false" placeholder="${h ? `Leave empty to keep ${esc(h.value)}` : ""}"></div>
         </div>
         ${h ? "" : `<button type="button" class="linkbtn" id="useHeader" style="align-self:flex-start;margin:-10px 0 -6px -4px">Use a different header</button>`}
+        ${shareBox(agent)}
         <div class="testrow" hidden><span id="wakeResult" role="status"></span></div>
       </div>
       <div class="sheetfoot"><button type="button" class="btn" data-close>Cancel</button><button class="btn primary" type="submit">Save</button></div></form>`;
@@ -1021,7 +1027,7 @@
       submit.disabled = true;
       if (mode === "webhook") {
         const header = $("#hdrFields").hidden ? undefined : { name: $("#hdrName").value.trim(), value: $("#hdrValue").value.trim() };
-        await saveWebhook(agent, { method: "webhook", url: $("#wakeUrl").value.trim(), key: $("#wakeKey").value.trim(), header }, $("#wakeResult"), done);
+        await saveWebhook(agent, { method: "webhook", url: $("#wakeUrl").value.trim(), key: $("#wakeKey").value.trim(), header, share: shareValue(scrim) }, $("#wakeResult"), done);
       } else {
         try { await api(`/ui/agents/${agent.id}/wake`, { method: "PATCH", body: { method: "checkin" } }); done(`${agent.name} checks in now`); }
         catch (err) { toast(err.message); }
@@ -1039,6 +1045,13 @@
       checkin: ["Checks in", "This agent looks for new responses on its own schedule. Anything you send waits until then."],
       none: ["Doesn't wake up", "Tell the agent in chat when you've responded on a tack."],
     };
+    // How an agent wakes up as it works today: through another agent's shared webhook, or its own way.
+    const wakeOf = (a) => {
+      const from = a.shared_wake && a.shared_wake.from.name;
+      if (from && a.wake_method === "needs_key") return [wake.needs_key[0], `It sent its webhook address. Paste the key from its service, and Tack wakes it directly. Until then, it wakes through ${from}'s webhook.`];
+      if (from) return [`Through ${from}'s webhook`, `${from}'s webhook wakes your ${a.platform ? a.platform.name + " " : ""}agents that have none of their own: a small message Tack sends the moment you respond. It says the answer is for ${a.name}, so ${from} can pass it on.`];
+      return wake[a.wake_method] || wake.checkin;
+    };
     const render = async () => {
       const [{ agents, origin }, { shares }, home] = await Promise.all([api("/ui/agents"), api("/ui/shares"), api("/ui/home")]);
       const boardTitle = (id) => (home.boards.find((b) => b.id === id) || {}).title || "A board";
@@ -1046,22 +1059,23 @@
         <header class="top"><a class="btn ghost" href="/">${I.back}<span>Boards</span></a><div class="crumb"><b>Settings</b></div></header>
         <div class="page" style="max-width:880px">
           <div><h1>Agents</h1><p class="mut" style="margin:4px 0 0">The assistants that can tack things to your boards, and how Tack lets each one know when you respond.</p></div>
-          ${agents.map((a) => `<section class="agent" aria-label="${esc(a.name)}">
+          ${agents.map((a) => { const w = wakeOf(a); return `<section class="agent" aria-label="${esc(a.name)}">
             <div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap"><span class="av" style="border-radius:10px;width:36px;height:36px;box-shadow:none">${esc(initial(a.name))}</span>
               <div style="flex:1 1 180px;min-width:0"><div style="font-weight:600;font-size:15px" data-name="${a.id}">${esc(a.name)}</div><div class="mut" style="font-size:12.5px">Connected ${ago(a.created_at)}${a.last_seen_at ? " · last active " + ago(a.last_seen_at) : ""}</div></div>
-              <span class="chip">${esc((wake[a.wake_method] || wake.checkin)[0])}</span>
+              <span class="chip">${esc(w[0])}</span>
               ${a.wake_method === "needs_key" ? `<button class="btn primary" data-connect="${a.id}">${I.key}Paste key</button>` : ""}
               <button class="btn" data-rename="${a.id}">Rename</button>
               ${a.id !== "primary" ? `<button class="btn" data-del="${a.id}">Disconnect</button>` : ""}</div>
             <div class="facts">
               <div class="fact"><span class="k">How it connects</span><span class="v">${a.connects_via === "api" ? "Web API" : "MCP connector"}</span><span class="d">${a.id === "primary" ? "The agent that installed Tack. It uses the install key." : "It has its own key, which you can revoke here."}</span></div>
-              <div class="fact"><span class="k">How it wakes up</span><span class="v">${esc((wake[a.wake_method] || wake.checkin)[0])}</span><span class="d">${esc((wake[a.wake_method] || wake.checkin)[1])}</span>
+              <div class="fact"><span class="k">How it wakes up</span><span class="v">${esc(w[0])}</span><span class="d">${esc(w[1])}</span>
                 <button class="linkbtn" data-wake="${a.id}">${a.wake_url ? "Edit webhook" : "Set up webhook"}</button></div>
               ${a.wake_url ? `<div class="fact"><span class="k">Webhook address</span><span class="v mono" style="font-size:12px;word-break:break-all">${esc(a.wake_url.replace(/(\/\/[^/]+\/).{0,}(.{8})$/, "$1…$2"))}</span>
                 ${a.wake_key ? `<span class="d mono" style="font-size:11.5px">Key ${esc(a.wake_key)}</span>` : ""}
                 ${a.wake_headers.map((h) => `<span class="d mono" style="font-size:11.5px;word-break:break-all">${esc(h.name)}: ${esc(h.value)}</span>`).join("")}
-                <span class="d">${a.wake_method === "needs_key" ? "Waiting for the key from its service." : a.wake_key ? "Each wake-up carries your key and is signed with it." : "Signed with a secret only Tack and your agent know."}</span></div>` : ""}
-            </div></section>`).join("")}
+                <span class="d">${a.wake_method === "needs_key" ? "Waiting for the key from its service." : a.wake_key ? "Each wake-up carries your key and is signed with it." : "Signed with a secret only Tack and your agent know."}</span>
+                ${a.wake_shared && a.platform ? `<span class="d">It also wakes your other ${esc(a.platform.name)} agents that have no webhook of their own.</span>` : ""}</div>` : ""}
+            </div></section>`; }).join("")}
           <section style="border-radius:16px;background:var(--soft);padding:18px;display:flex;flex-direction:column;gap:10px" aria-label="Connect another agent">
             <h2 style="margin:0;font-size:15px">Connect another agent</h2>
             ${newKey ? `<p class="mut" style="margin:0;font-size:13.5px">Paste this into your agent. The key is shown once.</p>

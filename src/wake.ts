@@ -16,20 +16,34 @@ interface ResponseView {
   created_at: number;
 }
 
+/**
+ * Wakes `hook` about responses for `agent`. They're the same agent unless agent borrows the webhook
+ * its platform shares: then the message says who it's for, so the woken agent can pass it on.
+ */
 export async function deliverWake(
   env: Env,
   agent: Agent,
+  hook: Agent,
   board: { id: string; title: string },
   responses: ResponseView[],
   messageId: string,
 ): Promise<{ ok: boolean; error?: string }> {
   const origin = ((await homeStub(env).getSetting("public_origin")) as string | null) ?? "";
   const n = responses.length;
-  const text = `${n} new ${n === 1 ? "response" : "responses"} on ${board.title} in Tack. Call read_responses with board_id "${board.id}" to see ${n === 1 ? "it" : "them"} and act on ${n === 1 ? "it" : "them"}.`;
-  return post(agent, JSON.stringify({
+  const them = n === 1 ? "it" : "them";
+  const what = `${n} new ${n === 1 ? "response" : "responses"}`;
+  const read = `call read_responses with board_id "${board.id}" to see ${them} and act on ${them}.`;
+  const forName = agent.name;
+  const passOn = hook.id !== agent.id;
+  const text = passOn
+    ? `${what} for ${forName} on ${board.title} in Tack. If you're not ${forName}, pass this message to ${forName} and don't read ${them} yourself. ${forName}: ${read}`
+    : `${what} on ${board.title} in Tack. ${read[0].toUpperCase()}${read.slice(1)}`;
+  return post(hook, JSON.stringify({
     type: "tack.responses",
     text,
     message: text,
+    for_agent: { id: agent.id, name: agent.name },
+    note: passOn ? `This answer is for ${forName}. If you're not ${forName}, pass it to ${forName}.` : undefined,
     board: { id: board.id, title: board.title, url: origin ? `${origin}/b/${board.id}` : undefined },
     responses: responses.map((r) => ({ id: r.id, tack_id: r.tack_id, tack: r.tack_title, type: r.type, data: r.data, from: r.from, at: new Date(r.created_at).toISOString() })),
     next: { tool: "read_responses", arguments: { board_id: board.id } },
@@ -92,19 +106,32 @@ export const maskedWakeKey = (agent: Agent) => (agent.wake_owner_key && agent.wa
  * there is none. The form's header replaces the first stored one, and an empty value keeps that
  * header's stored value. A form without a header leaves the stored headers as they are.
  */
-export function wakeSettings(agent: Agent, form: { method?: unknown; url?: unknown; key?: unknown; header?: { name?: unknown; value?: unknown } | null }) {
-  if (form?.method === "checkin") return { wake_method: "checkin" as const, wake_url: null, wake_headers_json: null, wake_secret: null, wake_owner_key: 0 as const };
+export function wakeSettings(agent: Agent, form: { method?: unknown; url?: unknown; key?: unknown; header?: { name?: unknown; value?: unknown } | null }, origin: string) {
+  if (form?.method === "checkin") return { wake_method: "checkin" as const, wake_url: null, wake_headers_json: null, wake_secret: null, wake_owner_key: 0 as const, wake_shared: 0 as const };
   if (form?.method !== "webhook") throw bad("Choose Webhook or Checks in");
   const url = String(form.url ?? "").trim();
-  let valid = false;
-  try { valid = new URL(url).protocol === "https:"; } catch { /* not a URL */ }
-  if (!valid) throw bad("The webhook address must be a full https:// address");
+  if (!webhookAddressOk(url, origin)) throw bad("The webhook address must be a full https:// address");
   const key = pastedKey(form.key);
   const headers = form.header ? editHeader(agent.wake_headers_json, form.header) : wakeHeaders(agent.wake_headers_json);
   const secret = key ? { wake_secret: key, wake_owner_key: 1 as const }
     : agent.wake_secret ? { wake_secret: agent.wake_secret, wake_owner_key: agent.wake_owner_key }
     : { wake_secret: newWebhookSecret(), wake_owner_key: 0 as const };
   return { wake_method: "webhook" as const, wake_url: url, wake_headers_json: Object.keys(headers).length ? JSON.stringify(headers) : null, ...secret };
+}
+
+const LOCAL = ["localhost", "127.0.0.1", "[::1]"];
+
+/**
+ * A webhook is an https:// address. A Tack running on this computer for development may also wake
+ * an http:// address on this computer, so a test can receive its wake-ups.
+ */
+export function webhookAddressOk(raw: unknown, origin: string): boolean {
+  try {
+    const url = new URL(String(raw ?? ""));
+    return url.protocol === "https:" || (url.protocol === "http:" && LOCAL.includes(url.hostname) && LOCAL.includes(new URL(origin).hostname));
+  } catch {
+    return false;
+  }
 }
 
 /** A pasted key, without the "Bearer " that's easy to copy along with it. */
@@ -129,9 +156,9 @@ function editHeader(json: string | null, header: { name?: unknown; value?: unkno
   return headers;
 }
 
-/** The owner just set up the agent's webhook: wake it on each of its boards for what it hasn't had. */
-export async function wakeUndelivered(env: Env, agentId: string) {
-  const boards = (await homeStub(env).listBoards()).filter((b) => (b.agent_id ?? PRIMARY_AGENT) === agentId);
+/** The owner just set up a webhook: wake each agent it serves, on each of its boards, for what it hasn't had. */
+export async function wakeUndelivered(env: Env, agentIds: string[]) {
+  const boards = (await homeStub(env).listBoards()).filter((b) => agentIds.includes(b.agent_id ?? PRIMARY_AGENT));
   await Promise.all(boards.map((b) => boardStub(env, b.id).wakeUndelivered()));
 }
 
