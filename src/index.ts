@@ -13,7 +13,7 @@ import { boardPage, tackPage, homePage, settingsPage, messagePage, signedOutPage
 export { Home } from "./home";
 export { Board } from "./board";
 
-const VERSION = "0.1.0";
+import { VERSION } from "./version";
 
 export default {
   async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {

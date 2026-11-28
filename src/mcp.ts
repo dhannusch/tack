@@ -2,7 +2,8 @@ import { OPS, runOp, type OpContext } from "./ops";
 import { INSTRUCTIONS } from "./guide";
 import { HttpError } from "./util";
 import { contentOrigin } from "./content";
-import { CARD_HTML, CARD_URI, cardResource } from "./card";
+import { CARD_HTML, CARD_URI, PREVIEW_META, cardResource } from "./card";
+import { VERSION } from "./version";
 
 // A small, stateless MCP server over Streamable HTTP. Every request is a JSON-RPC message
 // (or batch) sent with POST; replies are plain JSON. No sessions, no SSE. Keeping it this small
@@ -76,7 +77,7 @@ async function dispatch(method: string, params: Record<string, any>, ctx: OpCont
       return {
         protocolVersion: SUPPORTED.includes(requested) ? requested : SUPPORTED[0],
         capabilities: { tools: { listChanged: false }, resources: {}, extensions: { "io.modelcontextprotocol/ui": {} } },
-        serverInfo: { name: "tack", title: "Tack", version: "0.1.0" },
+        serverInfo: { name: "tack", title: "Tack", version: VERSION },
         instructions: INSTRUCTIONS,
       };
     }
@@ -100,11 +101,17 @@ async function dispatch(method: string, params: Record<string, any>, ctx: OpCont
       const name = String(params.name ?? "");
       if (!OPS[name]) throw new RpcError(-32602, `Unknown tool: ${name}`);
       try {
-        const result = await runOp(name, params.arguments ?? {}, ctx);
+        const raw = await runOp(name, params.arguments ?? {}, ctx);
+        // preview_url is a signed link that can't be revoked. It goes to the card through _meta,
+        // which MCP Apps hosts pass to the UI but not to the model, so agents share tacks with share().
+        const isObject = !!raw && typeof raw === "object" && !Array.isArray(raw);
+        const { preview_url, ...visible } = isObject ? (raw as Record<string, unknown>) : { preview_url: undefined };
+        const result = isObject ? visible : raw;
         const text = typeof result === "string" ? result : JSON.stringify(result, null, 2);
         return {
           content: [{ type: "text", text }],
-          ...(result && typeof result === "object" && !Array.isArray(result) ? { structuredContent: result } : {}),
+          ...(isObject ? { structuredContent: result } : {}),
+          ...(preview_url ? { _meta: { [PREVIEW_META]: preview_url } } : {}),
         };
       } catch (e) {
         // Tool errors go back to the model as readable text so it can correct itself.

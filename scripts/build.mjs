@@ -8,6 +8,17 @@ import { readFileSync, writeFileSync, mkdirSync } from "node:fs";
 const pkg = JSON.parse(readFileSync(new URL("../package.json", import.meta.url)));
 mkdirSync("dist", { recursive: true });
 
+const codeVersion = readFileSync("src/version.ts", "utf8").match(/VERSION = "([^"]+)"/)?.[1];
+if (codeVersion !== pkg.version) {
+  console.error(`src/version.ts says ${codeVersion} but package.json says ${pkg.version}. Make them match.`);
+  process.exit(1);
+}
+const tag = process.env.GITHUB_REF_TYPE === "tag" ? process.env.GITHUB_REF_NAME : null;
+if (tag && tag !== `v${pkg.version}`) {
+  console.error(`Tag ${tag} doesn't match package.json version ${pkg.version}.`);
+  process.exit(1);
+}
+
 const common = {
   bundle: true,
   format: "esm",

@@ -1,9 +1,12 @@
+import { VERSION } from "./version";
 // The MCP Apps card (io.modelcontextprotocol/ui, spec 2026-01-26): a ui:// resource hosts render
 // inline in chat for tools that make or change a tack. It reads the tool result's
 // structuredContent, shows the tack's live preview, title, board and question, and opens the tack
 // through the host. Hosts without MCP Apps never fetch it and keep the text result.
 
 export const CARD_URI = "ui://tack/card";
+/** The result _meta key holding the signed preview link, seen by the card and not by the model. */
+export const PREVIEW_META = "tack/preview_url";
 export const CARD_MIME = "text/html;profile=mcp-app";
 
 /** The resource as listed and read. The CSP lets the card frame tack content and load Geist. */
@@ -120,7 +123,7 @@ h1 { margin: 0; font-size: 15px; font-weight: 500; line-height: 1.3; overflow-wr
     show("nat", box.childNodes.length > 0);
   }
 
-  function render(t) {
+  function render(t, previewUrl) {
     text("t", t.title || "Untitled");
     text("b", t.board_title);
     const card = t.card || {};
@@ -128,7 +131,7 @@ h1 { margin: 0; font-size: 15px; font-weight: 500; line-height: 1.3; overflow-wr
     show("ask", !!card.ask);
     $("al").textContent = card.ask_label || "Respond";
     $("aq").textContent = card.ask || "";
-    const preview = safe(t.preview_url);
+    const preview = safe(previewUrl);
     if (preview && $("f").getAttribute("src") !== preview) $("f").src = preview;
     show("prev", !!preview);
     if (preview) show("nat", false); else native(t);
@@ -148,7 +151,7 @@ h1 { margin: 0; font-size: 15px; font-weight: 500; line-height: 1.3; overflow-wr
   function result(r) {
     const t = r && r.structuredContent;
     if (r && r.isError) return failed((r.content || []).map((c) => c.text).filter(Boolean).join(" "));
-    if (t && typeof t === "object") render(t);
+    if (t && typeof t === "object") render(t, r._meta && r._meta["tack/preview_url"]);
   }
 
   addEventListener("message", (e) => {
@@ -198,7 +201,7 @@ h1 { margin: 0; font-size: 15px; font-weight: 500; line-height: 1.3; overflow-wr
     send();
   }
 
-  request("ui/initialize", { appInfo: { name: "Tack", version: "0.1.0" }, appCapabilities: { availableDisplayModes: ["inline"] }, protocolVersion: "2026-01-26" })
+  request("ui/initialize", { appInfo: { name: "Tack", version: "${VERSION}" }, appCapabilities: { availableDisplayModes: ["inline"] }, protocolVersion: "2026-01-26" })
     .then((r) => { host = r.hostCapabilities || {}; context(r.hostContext); post({ method: "ui/notifications/initialized", params: {} }); reportSize(); })
     .catch(() => {});
 })();

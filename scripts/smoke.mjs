@@ -80,7 +80,7 @@ async function tool(name, args = {}, token = key) {
   const result = await rpc("tools/call", { name, arguments: args }, token);
   const text = result.content?.find((c) => c.type === "text")?.text ?? "";
   expect(!result.isError, `${name}: ${text}`);
-  if (result.structuredContent) return result.structuredContent;
+  if (result.structuredContent) return { ...result.structuredContent, preview_url: result._meta?.["tack/preview_url"] };
   try {
     return JSON.parse(text);
   } catch {

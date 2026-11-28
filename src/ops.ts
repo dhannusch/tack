@@ -1,3 +1,4 @@
+import { VERSION } from "./version";
 import { type Env, bad, boardStub, homeStub, randomId, expiryFrom, notFound } from "./util";
 import { type Actor, KINDS, FREEFORM, bytesToB64 } from "./board";
 import { contentUrl } from "./content";
@@ -292,7 +293,7 @@ export const OPS: Record<string, Op> = {
     readOnly: true,
     run: async (_a, ctx) => {
       const agent = await homeStub(ctx.env).getAgent(ctx.actor.id);
-      return { you: agent?.name ?? ctx.actor.name, agent_id: ctx.actor.id, primary: ctx.actor.id === PRIMARY_AGENT, wake_method: agent?.wake_method, origin: ctx.origin, version: "0.1.0" };
+      return { you: agent?.name ?? ctx.actor.name, agent_id: ctx.actor.id, primary: ctx.actor.id === PRIMARY_AGENT, wake_method: agent?.wake_method, origin: ctx.origin, version: VERSION };
     },
   },
 };
