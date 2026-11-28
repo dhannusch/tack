@@ -1,0 +1,3 @@
+# The installing agent's key. It signs content links and authenticates the first agent.
+# Generate with: openssl rand -hex 32
+TACK_ADMIN_KEY=

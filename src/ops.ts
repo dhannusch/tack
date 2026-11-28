@@ -1,0 +1,301 @@
+import { type Env, bad, boardStub, homeStub, randomId, expiryFrom, notFound } from "./util";
+import { type Actor, KINDS, bytesToB64 } from "./board";
+import { PRIMARY_AGENT } from "./home";
+import { GUIDE } from "./guide";
+import { newWebhookSecret } from "./wake";
+
+// Every agent operation, defined once. The MCP server lists these as tools and the web API exposes
+// them as POST /api/v1/<name>. Schemas are plain JSON Schema so both can share them.
+
+export interface OpContext {
+  env: Env;
+  actor: Actor;
+  origin: string;
+}
+
+type Schema = Record<string, unknown>;
+interface Op {
+  description: string;
+  input: Schema;
+  readOnly?: boolean;
+  destructive?: boolean;
+  run: (args: Record<string, any>, ctx: OpContext) => Promise<unknown>;
+}
+
+const str = (description: string, extra: Schema = {}) => ({ type: "string", description, ...extra });
+const num = (description: string) => ({ type: "number", description });
+const obj = (properties: Record<string, Schema>, required: string[] = []) => ({ type: "object", properties, required, additionalProperties: false });
+
+const boardId = str("The board's id, from list_boards or create_board");
+const tackId = str("The tack's id");
+const expires = { type: ["number", "null"], description: "Delete automatically after this many hours. Null keeps it until removed." };
+const card = obj({
+  summary: str("One short line shown on the tack's card"),
+  ask: { type: ["string", "null"], description: "A question for the person. Puts the tack under 'Needs you' until they respond. Null clears it." },
+  ask_label: str("Two or three words for the ask badge, such as 'Pick one' or 'Approve'"),
+});
+const files = {
+  type: "array",
+  description: "Files for app and file tacks, or extra files for a page. Paths are relative, such as 'index.html', 'app.js', 'data/prices.json'.",
+  items: obj({
+    path: str("File path inside the tack"),
+    content: str("File content: text, or base64 when encoding is 'base64'"),
+    encoding: str("utf8 (default) or base64", { enum: ["utf8", "base64"] }),
+    type: str("Optional media type"),
+  }, ["path", "content"]),
+};
+
+const urls = (origin: string, b: string, t?: string) => (t ? `${origin}/b/${b}/t/${t}` : `${origin}/b/${b}`);
+
+async function withUrl(info: any, ctx: OpContext, board: string) {
+  return { ...info, board_id: board, url: urls(ctx.origin, board, info.id) };
+}
+
+export const OPS: Record<string, Op> = {
+  tack_guide: {
+    description: "How to use Tack well: tack kinds, the in-page runtime (tack.send, tack.state), the optional design kit, and how to make tacks that look great on phones. Read once before your first tack in a conversation.",
+    input: obj({}),
+    readOnly: true,
+    run: async () => GUIDE,
+  },
+
+  list_boards: {
+    description: "List the person's boards with how many tacks each has and how many need their attention.",
+    input: obj({}),
+    readOnly: true,
+    run: async (_a, ctx) => (await homeStub(ctx.env).listBoards()).map((b) => ({
+      id: b.id, title: b.title, description: b.description, tacks: b.tack_count, needs_you: b.needs_you,
+      updated_at: new Date(b.updated_at).toISOString(), expires_at: b.expires_at ? new Date(b.expires_at).toISOString() : null,
+      url: urls(ctx.origin, b.id),
+    })),
+  },
+
+  create_board: {
+    description: "Make a new board for a topic, such as a trip, a project or a weekly digest. Returns its id and link.",
+    input: obj({
+      title: str("Board title, short"),
+      description: str("One line on what the board is for"),
+      sections: { type: "array", items: { type: "string" }, description: "Optional section names, in order" },
+      expires_in_hours: expires,
+    }, ["title"]),
+    run: async (a, ctx) => {
+      const id = randomId(8);
+      const info = await boardStub(ctx.env, id).createBoard({ id, title: a.title, description: a.description, sections: a.sections, expires_in_hours: a.expires_in_hours }, ctx.actor);
+      return { ...info, url: urls(ctx.origin, id) };
+    },
+  },
+
+  get_board: {
+    description: "Read a board: its sections, its tacks with their cards and status, and recent activity.",
+    input: obj({ board_id: boardId }, ["board_id"]),
+    readOnly: true,
+    run: async (a, ctx) => {
+      const snap = await boardStub(ctx.env, a.board_id).snapshot();
+      return { ...snap.board, url: urls(ctx.origin, a.board_id), tacks: snap.tacks.map((t: any) => ({ ...t, url: urls(ctx.origin, a.board_id, t.id) })), activity: snap.activity.slice(0, 10) };
+    },
+  },
+
+  update_board: {
+    description: "Rename a board, change its description or sections, or set when it expires.",
+    input: obj({ board_id: boardId, title: str("New title"), description: str("New description"), sections: { type: "array", items: { type: "string" } }, expires_in_hours: expires }, ["board_id"]),
+    run: async (a, ctx) => boardStub(ctx.env, a.board_id).updateBoard(a, ctx.actor),
+  },
+
+  delete_board: {
+    description: "Delete a board and everything on it. This can't be undone. Only do this when the person asks.",
+    input: obj({ board_id: boardId }, ["board_id"]),
+    destructive: true,
+    run: async (a, ctx) => boardStub(ctx.env, a.board_id).deleteBoard(ctx.actor),
+  },
+
+  tack: {
+    description: "Tack something to a board. Kinds: page (one HTML document in content), app (several files), doc (markdown), deck (markdown slides separated by a line with ---), file (one file), note, checklist, poll, link. Page, app, doc and deck can look however you like. Returns the tack's link: give it to the person.",
+    input: obj({
+      board_id: boardId,
+      kind: str("What kind of tack", { enum: KINDS }),
+      title: str("Short title shown on the card"),
+      content: str("For page: the full HTML document. For doc and deck: markdown."),
+      files,
+      entry: str("For app: the file to open first. Default index.html"),
+      data: {
+        type: "object",
+        description: "For built-in kinds. note: {text}. checklist: {items: [text, ...]}. poll: {question, options: [..]}. link: {url, title?, description?, site?, image?, author?, text?} (use author and text for a saved post on X).",
+      },
+      section: str("Section to put it in. Created if new."),
+      card,
+      expires_in_hours: expires,
+    }, ["board_id", "kind", "title"]),
+    run: async (a, ctx) => withUrl(await boardStub(ctx.env, a.board_id).createTack(a, ctx.actor), ctx, a.board_id),
+  },
+
+  update_tack: {
+    description: "Change a tack: replace its content, add or replace files (others are kept unless replace_all_files is true), remove files, change its title, section, card or expiry, or replace a built-in tack's data. Open screens update live.",
+    input: obj({
+      board_id: boardId, tack_id: tackId, title: str("New title"), content: str("New content for the entry file"), files,
+      remove_paths: { type: "array", items: { type: "string" } }, replace_all_files: { type: "boolean" },
+      data: { type: "object", description: "New data for note, checklist, poll and link tacks" },
+      section: { type: ["string", "null"] }, card, expires_in_hours: expires, note: str("What changed, in a few words. Shown in version history."),
+    }, ["board_id", "tack_id"]),
+    run: async (a, ctx) => withUrl(await boardStub(ctx.env, a.board_id).updateTack(a.tack_id, a, ctx.actor), ctx, a.board_id),
+  },
+
+  edit_tack: {
+    description: "Make small changes to a tack's file with find and replace, without resending the whole file. Each find must match exactly once unless all is true.",
+    input: obj({
+      board_id: boardId, tack_id: tackId, path: str("File to edit. Default: the entry file"),
+      edits: { type: "array", items: obj({ find: str("Exact text to find"), replace: str("Replacement text"), all: { type: "boolean" } }, ["find", "replace"]) },
+      note: str("What changed"),
+    }, ["board_id", "tack_id", "edits"]),
+    run: async (a, ctx) => withUrl(await boardStub(ctx.env, a.board_id).editTack(a.tack_id, a.edits, a.path, ctx.actor, a.note), ctx, a.board_id),
+  },
+
+  get_tack: {
+    description: "Read a tack: its details, versions, built-in data and state, and optionally the full text of its files.",
+    input: obj({ board_id: boardId, tack_id: tackId, version: num("A past version number"), include_files: { type: "boolean", description: "Include file contents" } }, ["board_id", "tack_id"]),
+    readOnly: true,
+    run: async (a, ctx) => withUrl(await boardStub(ctx.env, a.board_id).tackInfo(a.tack_id, { version: a.version, include_files: a.include_files }), ctx, a.board_id),
+  },
+
+  move_tack: {
+    description: "Move a tack to another section, or before another tack.",
+    input: obj({ board_id: boardId, tack_id: tackId, section: { type: ["string", "null"] }, before: str("Put it before this tack id") }, ["board_id", "tack_id"]),
+    run: async (a, ctx) => boardStub(ctx.env, a.board_id).moveTack(a.tack_id, { section: a.section, before: a.before }, ctx.actor),
+  },
+
+  remove_tack: {
+    description: "Archive a tack (hidden, kept) or delete it with its history (can't be undone).",
+    input: obj({ board_id: boardId, tack_id: tackId, mode: str("archive or delete", { enum: ["archive", "delete"] }) }, ["board_id", "tack_id", "mode"]),
+    destructive: true,
+    run: async (a, ctx) => (a.mode === "delete" ? boardStub(ctx.env, a.board_id).deleteTack(a.tack_id, ctx.actor) : boardStub(ctx.env, a.board_id).archiveTack(a.tack_id, ctx.actor)),
+  },
+
+  set_status: {
+    description: "Show what you're doing right now on a tack's card (or the board), such as 'Pulling reviews'. Send null text when done.",
+    input: obj({ board_id: boardId, tack_id: tackId, text: { type: ["string", "null"] } }, ["board_id", "text"]),
+    run: async (a, ctx) => boardStub(ctx.env, a.board_id).setStatus(a.tack_id ?? null, a.text, ctx.actor),
+  },
+
+  read_responses: {
+    description: "Get what the person (or people with a share link) sent from tacks: picks, votes, approvals, form input. Returns only new responses unless include_picked_up is true, and marks them as picked up so the person sees you got them. Call this when woken by Tack, or when the person says they responded.",
+    input: obj({ board_id: str("Limit to one board"), tack_id: tackId, include_picked_up: { type: "boolean" } }),
+    run: async (a, ctx) => {
+      const boards = a.board_id ? [a.board_id] : (await homeStub(ctx.env).listBoards()).map((b) => b.id);
+      const out: unknown[] = [];
+      for (const b of boards) out.push(...((await boardStub(ctx.env, b).readResponses({ tack_id: a.tack_id, include_picked_up: a.include_picked_up }, ctx.actor)) as unknown[]));
+      return out.length ? out : "No new responses.";
+    },
+  },
+
+  reply: {
+    description: "Answer a response. Your reply shows on the tack next to what the person sent, so they know what happened.",
+    input: obj({ board_id: boardId, response_id: num("From read_responses"), text: str("Your reply, one or two sentences") }, ["board_id", "response_id", "text"]),
+    run: async (a, ctx) => boardStub(ctx.env, a.board_id).reply(Number(a.response_id), a.text, ctx.actor),
+  },
+
+  get_state: {
+    description: "Read a tack's shared state: the data its page saved with tack.state, or a built-in tack's items and votes.",
+    input: obj({ board_id: boardId, tack_id: tackId }, ["board_id", "tack_id"]),
+    readOnly: true,
+    run: async (a, ctx) => boardStub(ctx.env, a.board_id).getState(a.tack_id),
+  },
+
+  set_state: {
+    description: "Merge keys into a tack's shared state. Open pages see it at once through tack.state.subscribe. Set a key to null to delete it. A good way to push fresh data into a page without rewriting it.",
+    input: obj({ board_id: boardId, tack_id: tackId, state: { type: "object", description: "Keys to set" } }, ["board_id", "tack_id", "state"]),
+    run: async (a, ctx) => boardStub(ctx.env, a.board_id).setState(a.tack_id, a.state, ctx.actor),
+  },
+
+  share: {
+    description: "Make a link anyone can open without an account, for a whole board or one tack. Only share when the person asks.",
+    input: obj({
+      board_id: boardId, tack_id: str("Share just this tack. Leave out to share the whole board."),
+      access: str("view, or respond (can also press buttons and send responses)", { enum: ["view", "respond"] }),
+      expires_in_hours: { type: ["number", "null"], description: "Default 168 (7 days). Null for a link that never expires." },
+      label: str("Who it's for, such as 'For Sam'"),
+    }, ["board_id"]),
+    run: async (a, ctx) => {
+      await boardStub(ctx.env, a.board_id).boardInfo();
+      const expiresAt = a.expires_in_hours === null ? null : expiryFrom(a.expires_in_hours ?? 168);
+      const { share, token } = await homeStub(ctx.env).createShare({ board_id: a.board_id, tack_id: a.tack_id ?? null, access: a.access === "view" ? "view" : "respond", label: a.label ?? null, expires_at: expiresAt });
+      return { url: `${ctx.origin}/s/${token}`, ...share };
+    },
+  },
+
+  unshare: {
+    description: "Revoke share links: one link by share_id, all links to one tack, or all links to a board.",
+    input: obj({ share_id: str("A share's id"), tack_id: tackId, board_id: boardId }),
+    destructive: true,
+    run: async (a, ctx) => {
+      if (!a.share_id && !a.tack_id && !a.board_id) throw bad("Say which links to revoke: share_id, tack_id or board_id");
+      await homeStub(ctx.env).revokeShares({ id: a.share_id, tack_id: a.tack_id, board_id: a.board_id });
+      return { revoked: true };
+    },
+  },
+
+  import_file: {
+    description: "Fetch a file from a public URL (a PDF, image, video, audio or anything else) and tack it to a board.",
+    input: obj({ board_id: boardId, url: str("https:// address of the file"), title: str("Title for the card"), section: str("Section"), card, expires_in_hours: expires }, ["board_id", "url"]),
+    run: async (a, ctx) => {
+      const u = new URL(a.url);
+      if (u.protocol !== "https:" && u.protocol !== "http:") throw bad("Only http and https addresses");
+      const res = await fetch(u.toString(), { redirect: "follow", signal: AbortSignal.timeout(30_000) });
+      if (!res.ok) throw bad(`Couldn't fetch that file: the site answered ${res.status}`);
+      const max = ctx.env.FILES ? 95_000_000 : 1_900_000;
+      const len = Number(res.headers.get("content-length") ?? 0);
+      if (len > max) throw bad(`That file is ${(len / 1e6).toFixed(1)} MB, over the ${(max / 1e6).toFixed(1)} MB limit${ctx.env.FILES ? "" : " (turn on R2 for larger files)"}`);
+      const bytes = await res.arrayBuffer();
+      const type = (res.headers.get("content-type") ?? "").split(";")[0] || undefined;
+      const name = decodeURIComponent(u.pathname.split("/").pop() || "file").replace(/[^\w.\- ]+/g, "_") || "file";
+      const info = await boardStub(ctx.env, a.board_id).createFileTack({ title: a.title ?? name, filename: name, bytes, type, section: a.section, card: a.card, expires_in_hours: a.expires_in_hours }, ctx.actor);
+      return withUrl(info, ctx, a.board_id);
+    },
+  },
+
+  connect_wakeup: {
+    description: "Tell Tack how to wake you when the person responds. method 'webhook' needs url (for example a routine's trigger address) and optionally headers your service needs. 'checkin' means you'll call read_responses on your own schedule. Returns the secret Tack signs webhooks with.",
+    input: obj({
+      name: str("Your name as the person knows you, such as Grok"),
+      method: str("How to wake you", { enum: ["webhook", "checkin", "none"] }),
+      url: str("Webhook address"),
+      headers: { type: "object", description: "Extra headers to send, such as an Authorization header your service requires" },
+    }, ["method"]),
+    run: async (a, ctx) => {
+      if (ctx.actor.kind !== "agent") throw bad("Only agents can set this");
+      if (a.method === "webhook" && !/^https:\/\//.test(a.url ?? "")) throw bad("A webhook needs an https:// url");
+      const secret = a.method === "webhook" ? newWebhookSecret() : null;
+      const agent = await homeStub(ctx.env).updateAgent(ctx.actor.id, {
+        name: a.name, wake_method: a.method, wake_url: a.method === "webhook" ? a.url : null,
+        wake_headers_json: a.headers ? JSON.stringify(a.headers) : null, wake_secret: secret,
+      });
+      return { agent: agent?.name, method: a.method, signing_secret: secret, note: secret ? "Webhooks are signed with this secret using the Standard Webhooks format (webhook-id, webhook-timestamp, webhook-signature headers). Verifying is optional." : undefined };
+    },
+  },
+
+  sign_in_link: {
+    description: "Make a one-time link that signs the person in to Tack in their browser. Valid for 30 minutes. Give it to the person, not anyone else.",
+    input: obj({}),
+    run: async (_a, ctx) => {
+      if (ctx.actor.kind !== "agent") throw bad("Only agents can make sign-in links");
+      const token = await homeStub(ctx.env).createSigninLink(30);
+      return { url: `${ctx.origin}/auth/${token}`, expires_in_minutes: 30 };
+    },
+  },
+
+  tack_info: {
+    description: "Who you are to this Tack, how you'll be woken up, and its addresses.",
+    input: obj({}),
+    readOnly: true,
+    run: async (_a, ctx) => {
+      const agent = await homeStub(ctx.env).getAgent(ctx.actor.id);
+      return { you: agent?.name ?? ctx.actor.name, agent_id: ctx.actor.id, primary: ctx.actor.id === PRIMARY_AGENT, wake_method: agent?.wake_method, origin: ctx.origin, version: "0.1.0" };
+    },
+  },
+};
+
+export async function runOp(name: string, args: Record<string, unknown>, ctx: OpContext) {
+  const op = OPS[name];
+  if (!op) throw notFound(`Unknown operation ${name}`);
+  return op.run(args ?? {}, ctx);
+}
+
+export { bytesToB64 };

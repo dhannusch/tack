@@ -1,0 +1,78 @@
+import { esc } from "../util";
+import { APP_CSS } from "./styles";
+import CLIENT_JS from "./app.client.js";
+
+// Server-rendered shells. Each page carries its config, the shared stylesheet and the client
+// script under a per-response nonce; the client renders from Tack's JSON API and keeps it live.
+
+const FONTS = `<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600&family=Geist+Mono:wght@400;500&display=swap">`;
+
+const FAVICON = `data:image/svg+xml,${encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20"><circle cx="10" cy="7.5" r="5.5" fill="#0d0d0d"/><path d="M10 13v6" stroke="#0d0d0d" stroke-width="2" stroke-linecap="round"/></svg>')}`;
+
+interface PageConfig {
+  page: "home" | "board" | "tack" | "settings";
+  boardId?: string;
+  tackId?: string;
+  share?: string;
+  viewer?: string;
+  interactive?: boolean;
+  owner?: boolean;
+  singleTack?: boolean;
+}
+
+function page(title: string, config: PageConfig | null, body = "", status = 200): Response {
+  const nonce = btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(16))));
+  const html = `<!doctype html><html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="referrer" content="same-origin">
+<title>${esc(title)}</title><link rel="icon" href="${FAVICON}">${FONTS}
+<style>${APP_CSS}</style></head><body>${body || `<div id="app"></div>`}<div class="toast" id="toast" role="status"></div>
+${config ? `<script nonce="${nonce}">window.__TACK__=${JSON.stringify(config).replace(/</g, "\\u003c")};</script><script nonce="${nonce}">${CLIENT_JS}</script>` : ""}
+</body></html>`;
+  return new Response(html, {
+    status,
+    headers: {
+      "content-type": "text/html; charset=utf-8",
+      "cache-control": "no-store",
+      "content-security-policy": [
+        "default-src 'self'",
+        `script-src 'nonce-${nonce}'`,
+        "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
+        "font-src https://fonts.gstatic.com",
+        "img-src 'self' data: https:",
+        "connect-src 'self'",
+        "frame-src 'self' https: http://localhost:* http://127.0.0.1:*",
+        "frame-ancestors 'none'",
+        "base-uri 'none'",
+        "form-action 'self'",
+      ].join("; "),
+      "x-content-type-options": "nosniff",
+      "referrer-policy": "same-origin",
+      "permissions-policy": "camera=(), microphone=(), geolocation=()",
+    },
+  });
+}
+
+export const homePage = () => page("Tack", { page: "home", owner: true });
+export const settingsPage = () => page("Settings · Tack", { page: "settings", owner: true });
+
+export function boardPage(o: { boardId: string; share?: string; viewer: string; interactive: boolean; owner: boolean }) {
+  return page("Tack", { page: "board", ...o });
+}
+
+export function tackPage(o: { boardId: string; tackId: string; share?: string; viewer: string; interactive: boolean; owner: boolean; singleTack: boolean }) {
+  return page("Tack", { page: "tack", ...o });
+}
+
+const PIN = `<svg viewBox="0 0 20 20" width="22" height="22" aria-hidden="true"><circle cx="10" cy="7.5" r="5.5" fill="currentColor"></circle><path d="M10 13v6" stroke="currentColor" stroke-width="2" stroke-linecap="round"></path></svg>`;
+
+export function messagePage(title: string, body: string, status = 404): Response {
+  return page(title, null, `<div class="signin"><div>${PIN}<h1>${esc(title)}</h1><p>${esc(body)}</p></div></div>`, status);
+}
+
+export function signedOutPage(): Response {
+  return page("Sign in · Tack", null, `<div class="signin"><div>${PIN}<h1>Sign in to Tack</h1>
+<p>Ask your agent for a sign-in link. It works once and lasts 30 minutes.</p>
+<p class="mono" style="font-size:12.5px;margin-top:8px">"Send me a Tack sign-in link"</p></div></div>`, 401);
+}

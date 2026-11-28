@@ -1,0 +1,8 @@
+{
+  "$schema": "../node_modules/wrangler/config-schema.json",
+  // Serves tack content on its own hostname, so agent-made pages can never reach your session.
+  "name": "tack-content",
+  "main": "index.ts",
+  "compatibility_date": "2026-11-01",
+  "services": [{ "binding": "APP", "service": "tack", "entrypoint": "ContentEntrypoint" }]
+}

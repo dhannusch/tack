@@ -1,0 +1,25 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  // The app: your boards, the MCP server, the web API and sign-in.
+  "name": "tack",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-11-01",
+  "observability": { "enabled": true },
+  "durable_objects": {
+    "bindings": [
+      { "name": "HOME", "class_name": "Home" },
+      { "name": "BOARD", "class_name": "Board" }
+    ]
+  },
+  // The browser code for Tack's own pages is plain JavaScript, bundled as text.
+  "rules": [{ "type": "Text", "globs": ["**/*.client.js"], "fallthrough": true }],
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Home", "Board"] }],
+  "vars": {
+    // Where tack content is served from. Set by the installer to the content Worker's address,
+    // or to your own separate content domain. Empty means "same origin" (local development only).
+    "CONTENT_ORIGIN": ""
+  }
+  // Optional: large files and video.
+  // "r2_buckets": [{ "binding": "FILES", "bucket_name": "tack-files" }]
+  // Secrets (set with `wrangler secret put`): TACK_ADMIN_KEY
+}

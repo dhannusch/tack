@@ -1,0 +1,903 @@
+import { DurableObject } from "cloudflare:workers";
+import { type Env, now, randomId, sha256Hex, bad, notFound, cleanPath, typeFor, b64ToBytes, expiryFrom, homeStub, hours } from "./util";
+import { PRIMARY_AGENT, type BoardSummary } from "./home";
+import { deliverWake } from "./wake";
+
+// One Board object per board. It owns the board's tacks, their versions and files, shared state,
+// responses, activity, live connections, and the queue of wake-ups for agents.
+
+export type Kind = "page" | "app" | "doc" | "deck" | "file" | "note" | "checklist" | "poll" | "link";
+export const FREEFORM: Kind[] = ["page", "app", "doc", "deck", "file"];
+export const KINDS: Kind[] = ["page", "app", "doc", "deck", "file", "note", "checklist", "poll", "link"];
+
+export interface Actor {
+  kind: "agent" | "owner" | "share";
+  id: string;
+  name: string;
+  access?: "view" | "respond";
+}
+
+export interface FileInput {
+  path: string;
+  content: string;
+  encoding?: "utf8" | "base64";
+  type?: string;
+}
+
+export interface CardInput {
+  summary?: string | null;
+  ask?: string | null;
+  ask_label?: string | null;
+}
+
+export interface TackInput {
+  kind?: Kind;
+  title?: string;
+  section?: string | null;
+  content?: string;
+  files?: FileInput[];
+  remove_paths?: string[];
+  replace_all_files?: boolean;
+  entry?: string;
+  data?: Record<string, unknown>;
+  card?: CardInput;
+  expires_in_hours?: number | null;
+  note?: string;
+}
+
+interface FileRef {
+  hash: string;
+  type: string;
+  size: number;
+}
+
+export interface TackRow {
+  id: string;
+  section: string | null;
+  position: number;
+  kind: Kind;
+  title: string;
+  entry: string;
+  version: number;
+  data_json: string | null;
+  status_text: string | null;
+  status_at: number | null;
+  status_by: string | null;
+  card_summary: string | null;
+  card_ask: string | null;
+  card_ask_label: string | null;
+  card_ask_open: number;
+  created_by: string;
+  created_at: number;
+  updated_at: number;
+  expires_at: number | null;
+  archived_at: number | null;
+}
+
+export interface ResponseRow {
+  id: number;
+  tack_id: string;
+  type: string;
+  data_json: string;
+  from_viewer: string;
+  created_at: number;
+  delivered_at: number | null;
+  delivery_note: string | null;
+  picked_up_at: number | null;
+  picked_up_by: string | null;
+  reply_text: string | null;
+  reply_at: number | null;
+}
+
+const SCHEMA = `
+CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT);
+CREATE TABLE IF NOT EXISTS tacks (
+  id TEXT PRIMARY KEY, section TEXT, position REAL NOT NULL, kind TEXT NOT NULL, title TEXT NOT NULL,
+  entry TEXT NOT NULL DEFAULT 'index.html', version INTEGER NOT NULL DEFAULT 0, data_json TEXT,
+  status_text TEXT, status_at INTEGER, status_by TEXT,
+  card_summary TEXT, card_ask TEXT, card_ask_label TEXT, card_ask_open INTEGER NOT NULL DEFAULT 0,
+  created_by TEXT NOT NULL, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL, expires_at INTEGER, archived_at INTEGER);
+CREATE TABLE IF NOT EXISTS versions (
+  tack_id TEXT NOT NULL, version INTEGER NOT NULL, files_json TEXT NOT NULL, note TEXT,
+  created_by TEXT NOT NULL, created_at INTEGER NOT NULL, PRIMARY KEY (tack_id, version));
+CREATE TABLE IF NOT EXISTS blobs (hash TEXT PRIMARY KEY, body BLOB, size INTEGER NOT NULL, in_r2 INTEGER NOT NULL DEFAULT 0);
+CREATE TABLE IF NOT EXISTS state (
+  tack_id TEXT NOT NULL, key TEXT NOT NULL, value TEXT NOT NULL, updated_by TEXT, updated_at INTEGER NOT NULL,
+  PRIMARY KEY (tack_id, key));
+CREATE TABLE IF NOT EXISTS responses (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, tack_id TEXT NOT NULL, type TEXT NOT NULL, data_json TEXT NOT NULL,
+  from_viewer TEXT NOT NULL, created_at INTEGER NOT NULL, delivered_at INTEGER, delivery_note TEXT,
+  picked_up_at INTEGER, picked_up_by TEXT, reply_text TEXT, reply_at INTEGER);
+CREATE TABLE IF NOT EXISTS activity (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, actor TEXT NOT NULL, verb TEXT NOT NULL, tack_id TEXT, detail TEXT, created_at INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS deliveries (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, agent_id TEXT NOT NULL, response_ids TEXT NOT NULL, method TEXT NOT NULL,
+  status TEXT NOT NULL, attempts INTEGER NOT NULL DEFAULT 0, next_at INTEGER NOT NULL, last_error TEXT,
+  created_at INTEGER NOT NULL, delivered_at INTEGER);
+`;
+
+const MAX_INLINE = 1_900_000; // a SQLite row in a Durable Object tops out at 2 MB
+const BATCH_MS = 20_000; // responses within 20 seconds wake the agent once
+const WORKING_MS = 90_000; // how long "Grok is working" lingers after the agent's last write
+const RETRY_MS = [30_000, 120_000, 600_000, 1_800_000, 3_600_000, 4 * 3_600_000, 8 * 3_600_000]; // about 24 hours in total
+
+export class Board extends DurableObject<Env> {
+  sql: SqlStorage;
+
+  constructor(ctx: DurableObjectState, env: Env) {
+    super(ctx, env);
+    this.sql = ctx.storage.sql;
+    this.sql.exec(SCHEMA);
+  }
+
+  // ---- helpers ---------------------------------------------------------------
+
+  private one<T>(q: string, ...args: unknown[]): T | null {
+    return (this.sql.exec(q, ...args).toArray()[0] as T) ?? null;
+  }
+  private all<T>(q: string, ...args: unknown[]): T[] {
+    return this.sql.exec(q, ...args).toArray() as T[];
+  }
+  private meta(key: string): string | null {
+    return this.one<{ value: string }>("SELECT value FROM meta WHERE key = ?", key)?.value ?? null;
+  }
+  private setMeta(key: string, value: string | null) {
+    this.sql.exec("INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)", key, value);
+  }
+  private log(actor: Actor, verb: string, tackId: string | null, detail?: string) {
+    this.sql.exec("INSERT INTO activity (actor, verb, tack_id, detail, created_at) VALUES (?, ?, ?, ?, ?)", actorLabel(actor), verb, tackId, detail ?? null, now());
+    this.sql.exec("DELETE FROM activity WHERE id <= (SELECT MAX(id) - 500 FROM activity)");
+  }
+  private exists() {
+    return this.meta("id") !== null && this.meta("deleted") === null;
+  }
+  private requireBoard() {
+    if (!this.exists()) throw notFound("Board not found");
+  }
+
+  // ---- board -----------------------------------------------------------------
+
+  async createBoard(input: { id: string; title: string; description?: string | null; sections?: string[]; expires_in_hours?: number | null }, actor: Actor) {
+    if (this.meta("id")) throw bad("Board already exists");
+    this.setMeta("id", input.id);
+    this.setMeta("title", clip(input.title, 120) || "Untitled board");
+    this.setMeta("description", input.description ? clip(input.description, 400) : null);
+    this.setMeta("sections", JSON.stringify((input.sections ?? []).map((s) => clip(s, 60)).filter(Boolean)));
+    this.setMeta("agent_id", actor.kind === "agent" ? actor.id : PRIMARY_AGENT);
+    this.setMeta("created_at", String(now()));
+    this.setMeta("expires_at", input.expires_in_hours ? String(expiryFrom(input.expires_in_hours)) : null);
+    this.log(actor, "made this board", null);
+    await this.changed(actor);
+    await this.scheduleAlarm();
+    return this.boardInfo();
+  }
+
+  async updateBoard(patch: { title?: string; description?: string | null; sections?: string[]; expires_in_hours?: number | null; agent_id?: string }, actor: Actor) {
+    this.requireBoard();
+    if (patch.title !== undefined) this.setMeta("title", clip(patch.title, 120));
+    if (patch.description !== undefined) this.setMeta("description", patch.description ? clip(patch.description, 400) : null);
+    if (patch.sections !== undefined) this.setMeta("sections", JSON.stringify(patch.sections.map((s) => clip(s, 60)).filter(Boolean)));
+    if (patch.expires_in_hours !== undefined) this.setMeta("expires_at", patch.expires_in_hours ? String(expiryFrom(patch.expires_in_hours)) : null);
+    if (patch.agent_id !== undefined) this.setMeta("agent_id", patch.agent_id);
+    await this.changed(actor);
+    await this.scheduleAlarm();
+    return this.boardInfo();
+  }
+
+  boardInfo() {
+    this.requireBoard();
+    return {
+      id: this.meta("id")!,
+      title: this.meta("title")!,
+      description: this.meta("description"),
+      sections: JSON.parse(this.meta("sections") ?? "[]") as string[],
+      agent_id: this.meta("agent_id"),
+      created_at: Number(this.meta("created_at")),
+      expires_at: this.meta("expires_at") ? Number(this.meta("expires_at")) : null,
+    };
+  }
+
+  /** Everything the board screen needs, in one call. */
+  snapshot(opts: { tackId?: string | null } = {}) {
+    const board = this.boardInfo();
+    let tacks = this.all<TackRow>("SELECT * FROM tacks WHERE archived_at IS NULL AND (expires_at IS NULL OR expires_at > ?) ORDER BY position", now());
+    if (opts.tackId) tacks = tacks.filter((t) => t.id === opts.tackId);
+    const pending = this.all<{ tack_id: string; n: number }>("SELECT tack_id, COUNT(*) AS n FROM responses WHERE picked_up_at IS NULL GROUP BY tack_id");
+    const pendingBy = new Map(pending.map((p) => [p.tack_id, p.n]));
+    return {
+      board,
+      tacks: tacks.map((t) => ({
+        ...publicTack(t),
+        state: t.kind === "checklist" || t.kind === "poll" ? this.stateOf(t.id) : undefined,
+        waiting_responses: pendingBy.get(t.id) ?? 0,
+      })),
+      activity: this.all<{ actor: string; verb: string; tack_id: string | null; detail: string | null; created_at: number }>(
+        "SELECT actor, verb, tack_id, detail, created_at FROM activity ORDER BY id DESC LIMIT 30",
+      ),
+      presence: this.presence(),
+    };
+  }
+
+  // ---- tacks -----------------------------------------------------------------
+
+  async createTack(input: TackInput, actor: Actor) {
+    this.requireBoard();
+    const kind = input.kind ?? (input.files?.length ? "app" : "page");
+    if (!KINDS.includes(kind)) throw bad(`Unknown kind "${kind}". Use one of: ${KINDS.join(", ")}`);
+    const id = randomId(10);
+    const t = now();
+    const pos = (this.one<{ p: number }>("SELECT MAX(position) AS p FROM tacks")?.p ?? 0) + 1;
+    const section = input.section ? clip(input.section, 60) : null;
+    if (section) this.ensureSection(section);
+    const entry = defaultEntry(kind, input);
+    this.sql.exec(
+      `INSERT INTO tacks (id, section, position, kind, title, entry, version, data_json, created_by, created_at, updated_at, expires_at)
+       VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?)`,
+      id, section, pos, kind, clip(input.title ?? "", 140) || "Untitled", entry, null, actorLabel(actor), t, t, expiryFrom(input.expires_in_hours),
+    );
+    if (FREEFORM.includes(kind)) {
+      const files = await this.collectFiles(kind, input);
+      if (!files.size) throw bad(kind === "file" ? "A file tack needs one file (files: [{path, content, encoding: 'base64'}])" : "Give the tack some content (content) or files (files)");
+      if (!files.has(entry)) throw bad(`The entry file "${entry}" is missing. Files: ${[...files.keys()].join(", ")}`);
+      await this.writeVersion(id, 1, files, actor, input.note ?? "First version");
+    } else {
+      this.applyBuiltin(id, kind, input.data ?? {}, actor, true);
+      this.sql.exec("UPDATE tacks SET version = 1 WHERE id = ?", id);
+    }
+    if (input.card) this.applyCard(id, input.card);
+    this.log(actor, `tacked ${article(kind)}`, id, input.title);
+    this.markWorking(actor, id);
+    await this.changed(actor, id);
+    await this.scheduleAlarm();
+    return this.tackInfo(id);
+  }
+
+  async updateTack(id: string, input: TackInput, actor: Actor) {
+    const tack = this.getTackRow(id);
+    if (input.title !== undefined) this.sql.exec("UPDATE tacks SET title = ? WHERE id = ?", clip(input.title, 140), id);
+    if (input.section !== undefined) {
+      const section = input.section ? clip(input.section, 60) : null;
+      if (section) this.ensureSection(section);
+      this.sql.exec("UPDATE tacks SET section = ? WHERE id = ?", section, id);
+    }
+    if (input.expires_in_hours !== undefined) this.sql.exec("UPDATE tacks SET expires_at = ? WHERE id = ?", expiryFrom(input.expires_in_hours), id);
+    if (input.card) this.applyCard(id, input.card);
+    let newVersion = false;
+    if (FREEFORM.includes(tack.kind) && (input.content !== undefined || input.files?.length || input.remove_paths?.length)) {
+      const base = input.replace_all_files ? new Map<string, FileRef>() : this.filesOf(id, tack.version);
+      const incoming = await this.collectFiles(tack.kind, { ...input, entry: tack.entry });
+      for (const p of input.remove_paths ?? []) base.delete(cleanPath(p));
+      for (const [p, ref] of incoming) base.set(p, ref);
+      if (!base.has(tack.entry)) throw bad(`The entry file "${tack.entry}" would be missing`);
+      await this.writeVersion(id, tack.version + 1, base, actor, input.note ?? null);
+      newVersion = true;
+    } else if (!FREEFORM.includes(tack.kind) && input.data) {
+      this.applyBuiltin(id, tack.kind, input.data, actor, false);
+      this.sql.exec("UPDATE tacks SET version = version + 1 WHERE id = ?", id);
+      newVersion = true;
+    }
+    this.sql.exec("UPDATE tacks SET updated_at = ? WHERE id = ?", now(), id);
+    this.log(actor, newVersion ? "updated" : "changed", id, input.note);
+    this.markWorking(actor, id);
+    await this.changed(actor, id);
+    await this.scheduleAlarm();
+    return this.tackInfo(id);
+  }
+
+  /** Find-and-replace edits on one file, producing a new version. */
+  async editTack(id: string, edits: { find: string; replace: string; all?: boolean }[], path: string | undefined, actor: Actor, note?: string) {
+    const tack = this.getTackRow(id);
+    if (!FREEFORM.includes(tack.kind) || tack.kind === "file") throw bad("edit_tack works on page, app, doc and deck tacks");
+    if (!edits?.length) throw bad("Give at least one edit");
+    const target = cleanPath(path ?? tack.entry);
+    const files = this.filesOf(id, tack.version);
+    const ref = files.get(target);
+    if (!ref) throw bad(`No file "${target}". Files: ${[...files.keys()].join(", ")}`);
+    let text = new TextDecoder().decode(await this.readBlob(ref.hash));
+    for (const [i, e] of edits.entries()) {
+      if (!e.find) throw bad(`Edit ${i + 1} has an empty "find"`);
+      const count = text.split(e.find).length - 1;
+      if (count === 0) throw bad(`Edit ${i + 1}: text not found in ${target}. Read the current file with get_tack and copy the text exactly.`);
+      if (count > 1 && !e.all) throw bad(`Edit ${i + 1}: text appears ${count} times in ${target}. Add more surrounding text, or set all: true.`);
+      text = e.all ? text.split(e.find).join(e.replace) : text.replace(e.find, () => e.replace);
+    }
+    const body = new TextEncoder().encode(text);
+    files.set(target, { hash: await this.putBlob(body), type: ref.type, size: body.byteLength });
+    await this.writeVersion(id, tack.version + 1, files, actor, note ?? `Edited ${target}`);
+    this.sql.exec("UPDATE tacks SET updated_at = ? WHERE id = ?", now(), id);
+    this.log(actor, "edited", id, note);
+    this.markWorking(actor, id);
+    await this.changed(actor, id);
+    return this.tackInfo(id);
+  }
+
+  async tackInfo(id: string, opts: { version?: number; include_files?: boolean } = {}) {
+    const t = this.getTackRow(id);
+    const version = opts.version ?? t.version;
+    const info: Record<string, unknown> = { ...publicTack(t) };
+    if (FREEFORM.includes(t.kind)) {
+      const files = this.filesOf(id, version);
+      info.version = version;
+      info.files = [...files].map(([path, f]) => ({ path, type: f.type, size: f.size }));
+      if (opts.include_files) {
+        const out: { path: string; content: string; encoding: string }[] = [];
+        for (const [path, f] of files) {
+          const body = await this.readBlob(f.hash);
+          const textual = /^(text\/|application\/(json|javascript|xml)|image\/svg)/.test(f.type);
+          out.push(textual
+            ? { path, content: new TextDecoder().decode(body), encoding: "utf8" }
+            : { path, content: f.size > 200_000 ? "(binary file not included)" : bytesToB64(new Uint8Array(body)), encoding: "base64" });
+        }
+        info.contents = out;
+      }
+      info.versions = this.all<{ version: number; note: string | null; created_by: string; created_at: number }>(
+        "SELECT version, note, created_by, created_at FROM versions WHERE tack_id = ? ORDER BY version DESC LIMIT 20", id,
+      );
+    } else {
+      info.state = this.stateOf(id);
+    }
+    return info;
+  }
+
+  listTacks() {
+    this.requireBoard();
+    return this.all<TackRow>("SELECT * FROM tacks WHERE archived_at IS NULL AND (expires_at IS NULL OR expires_at > ?) ORDER BY position", now()).map(publicTack);
+  }
+
+  /** Raw file for the content server. */
+  async getFile(id: string, version: number, path: string): Promise<{ body: ArrayBuffer; type: string; kind: Kind; title: string; entry: string } | null> {
+    const t = this.one<TackRow>("SELECT * FROM tacks WHERE id = ? AND archived_at IS NULL", id);
+    if (!t || (t.expires_at && t.expires_at < now())) return null;
+    const files = this.filesOf(id, version);
+    const ref = files.get(path);
+    if (!ref) return null;
+    return { body: await this.readBlob(ref.hash), type: ref.type, kind: t.kind, title: t.title, entry: t.entry };
+  }
+
+  async archiveTack(id: string, actor: Actor) {
+    this.getTackRow(id);
+    this.sql.exec("UPDATE tacks SET archived_at = ? WHERE id = ?", now(), id);
+    this.log(actor, "archived", id);
+    await this.changed(actor, id);
+    return { archived: id };
+  }
+
+  async deleteTack(id: string, actor: Actor) {
+    this.getTackRow(id);
+    this.purgeTack(id);
+    this.log(actor, "deleted a tack", null);
+    await this.changed(actor);
+    return { deleted: id };
+  }
+
+  async moveTack(id: string, to: { section?: string | null; before?: string | null }, actor: Actor) {
+    this.getTackRow(id);
+    if (to.section !== undefined) {
+      const section = to.section ? clip(to.section, 60) : null;
+      if (section) this.ensureSection(section);
+      this.sql.exec("UPDATE tacks SET section = ? WHERE id = ?", section, id);
+    }
+    if (to.before) {
+      const b = this.one<{ position: number }>("SELECT position FROM tacks WHERE id = ?", to.before);
+      const prev = b ? this.one<{ p: number }>("SELECT MAX(position) AS p FROM tacks WHERE position < ?", b.position)?.p ?? b.position - 1 : null;
+      if (b) this.sql.exec("UPDATE tacks SET position = ? WHERE id = ?", ((prev ?? b.position - 1) + b.position) / 2, id);
+    }
+    await this.changed(actor, id);
+    return this.tackInfo(id);
+  }
+
+  async deleteBoard(actor: Actor) {
+    this.requireBoard();
+    const id = this.meta("id")!;
+    await this.purgeR2();
+    await this.ctx.storage.deleteAll();
+    this.sql.exec(SCHEMA);
+    this.setMeta("id", id);
+    this.setMeta("deleted", String(now()));
+    await homeStub(this.env).removeBoard(id);
+    this.broadcast({ t: "gone" });
+    return { deleted: id, by: actor.name };
+  }
+
+  // ---- status, state, responses ----------------------------------------------
+
+  async setStatus(tackId: string | null, text: string | null, actor: Actor) {
+    this.requireBoard();
+    if (tackId) {
+      this.getTackRow(tackId);
+      this.sql.exec("UPDATE tacks SET status_text = ?, status_at = ?, status_by = ? WHERE id = ?", text ? clip(text, 120) : null, now(), actor.name, tackId);
+    } else {
+      this.setMeta("status", text ? JSON.stringify({ text: clip(text, 120), by: actor.name, at: now() }) : null);
+    }
+    this.markWorking(actor, tackId, !!text);
+    await this.changed(actor, tackId ?? undefined, { quiet: true });
+    return { ok: true };
+  }
+
+  stateOf(tackId: string): Record<string, unknown> {
+    return Object.fromEntries(this.all<{ key: string; value: string }>("SELECT key, value FROM state WHERE tack_id = ?", tackId).map((r) => [r.key, JSON.parse(r.value)]));
+  }
+
+  getState(tackId: string) {
+    this.getTackRow(tackId);
+    return this.stateOf(tackId);
+  }
+
+  async setState(tackId: string, patch: Record<string, unknown>, actor: Actor) {
+    this.getTackRow(tackId);
+    if (!patch || typeof patch !== "object" || Array.isArray(patch)) throw bad("State must be an object of keys to values");
+    const size = JSON.stringify(patch).length;
+    if (size > 256_000) throw bad("State update too large (256 KB max)");
+    for (const [k, v] of Object.entries(patch)) {
+      const key = clip(k, 100);
+      if (v === null || v === undefined) this.sql.exec("DELETE FROM state WHERE tack_id = ? AND key = ?", tackId, key);
+      else this.sql.exec("INSERT OR REPLACE INTO state (tack_id, key, value, updated_by, updated_at) VALUES (?, ?, ?, ?, ?)", tackId, key, JSON.stringify(v), actorLabel(actor), now());
+    }
+    const state = this.stateOf(tackId);
+    if (JSON.stringify(state).length > 1_000_000) throw bad("A tack's state is limited to 1 MB");
+    this.broadcast({ t: "state", tack_id: tackId, state });
+    if (actor.kind === "agent") this.markWorking(actor, tackId);
+    await this.changed(actor, tackId, { quiet: true });
+    return state;
+  }
+
+  async respond(tackId: string, type: string, data: unknown, actor: Actor) {
+    const t = this.getTackRow(tackId);
+    if (actor.kind === "share" && actor.access !== "respond") throw new Error("This link is view-only");
+    const payload = JSON.stringify(data ?? null);
+    if (payload.length > 64_000) throw bad("Response too large (64 KB max)");
+    this.sql.exec("INSERT INTO responses (tack_id, type, data_json, from_viewer, created_at) VALUES (?, ?, ?, ?, ?)", tackId, clip(type || "response", 60), payload, actorLabel(actor), now());
+    const id = this.one<{ id: number }>("SELECT last_insert_rowid() AS id")!.id;
+    if (t.card_ask_open) this.sql.exec("UPDATE tacks SET card_ask_open = 0 WHERE id = ?", tackId);
+    this.log(actor, "responded on", tackId, summarize(type, data));
+    await this.changed(actor, tackId);
+    await this.queueWake();
+    return this.responseView(id);
+  }
+
+  responses(opts: { tack_id?: string; limit?: number } = {}) {
+    const rows = opts.tack_id
+      ? this.all<ResponseRow>("SELECT * FROM responses WHERE tack_id = ? ORDER BY id DESC LIMIT ?", opts.tack_id, opts.limit ?? 20)
+      : this.all<ResponseRow>("SELECT * FROM responses ORDER BY id DESC LIMIT ?", opts.limit ?? 20);
+    return rows.map((r) => this.responseView(r.id));
+  }
+
+  /** For agents: responses nobody has picked up yet. Picking them up shows "Grok got it" to the person. */
+  async readResponses(opts: { tack_id?: string; include_picked_up?: boolean; limit?: number }, actor: Actor) {
+    this.requireBoard();
+    const where = [opts.include_picked_up ? "1=1" : "picked_up_at IS NULL", opts.tack_id ? "tack_id = ?" : "1=1"].join(" AND ");
+    const args: unknown[] = opts.tack_id ? [opts.tack_id] : [];
+    const rows = this.all<ResponseRow>(`SELECT * FROM responses WHERE ${where} ORDER BY id LIMIT ?`, ...args, Math.min(opts.limit ?? 50, 200));
+    const fresh = rows.filter((r) => !r.picked_up_at).map((r) => r.id);
+    if (fresh.length) {
+      this.sql.exec(`UPDATE responses SET picked_up_at = ?, picked_up_by = ? WHERE id IN (${fresh.map(() => "?").join(",")})`, now(), actor.name, ...fresh);
+      this.log(actor, fresh.length === 1 ? "picked up a response" : `picked up ${fresh.length} responses`, null);
+      await this.changed(actor);
+    }
+    return rows.map((r) => this.responseView(r.id));
+  }
+
+  async reply(responseId: number, text: string, actor: Actor) {
+    const r = this.one<ResponseRow>("SELECT * FROM responses WHERE id = ?", responseId);
+    if (!r) throw notFound("Response not found");
+    this.sql.exec("UPDATE responses SET reply_text = ?, reply_at = ?, picked_up_at = COALESCE(picked_up_at, ?), picked_up_by = COALESCE(picked_up_by, ?) WHERE id = ?",
+      clip(text, 2000), now(), now(), actor.name, responseId);
+    this.log(actor, "replied on", r.tack_id, clip(text, 120));
+    this.markWorking(actor, r.tack_id, false);
+    await this.changed(actor, r.tack_id);
+    return this.responseView(responseId);
+  }
+
+  private responseView(id: number) {
+    const r = this.one<ResponseRow & { title: string }>("SELECT r.*, t.title FROM responses r LEFT JOIN tacks t ON t.id = r.tack_id WHERE r.id = ?", id)!;
+    return {
+      id: r.id, tack_id: r.tack_id, tack_title: r.title, board_id: this.meta("id"), type: r.type, data: JSON.parse(r.data_json),
+      from: r.from_viewer, created_at: r.created_at, delivered_at: r.delivered_at, delivery_note: r.delivery_note,
+      picked_up_at: r.picked_up_at, picked_up_by: r.picked_up_by, reply: r.reply_text, reply_at: r.reply_at,
+    };
+  }
+
+  // ---- built-in kinds ----------------------------------------------------------
+
+  /** Owner and share viewers act on built-in tacks (check an item, vote) through this. */
+  async builtinAction(tackId: string, action: { op: string; [k: string]: unknown }, actor: Actor) {
+    const t = this.getTackRow(tackId);
+    if (actor.kind === "share" && actor.access !== "respond") throw new Error("This link is view-only");
+    const state = this.stateOf(tackId);
+    if (t.kind === "checklist") {
+      const items = (state.items as ChecklistItem[]) ?? [];
+      if (action.op === "toggle") {
+        const item = items.find((i) => i.id === action.id);
+        if (!item) throw notFound("Item not found");
+        item.done = !item.done;
+        item.by = actor.name;
+        await this.setState(tackId, { items }, actor);
+        this.log(actor, item.done ? `checked off ${item.text}` : `unchecked ${item.text}`, tackId);
+      } else if (action.op === "add") {
+        const text = clip(String(action.text ?? ""), 200);
+        if (!text) throw bad("Item text is empty");
+        items.push({ id: randomId(6), text, done: false, by: actor.name });
+        await this.setState(tackId, { items }, actor);
+        this.log(actor, `added ${text}`, tackId);
+      } else throw bad("Unknown checklist action");
+      await this.changed(actor, tackId);
+      return this.stateOf(tackId);
+    }
+    if (t.kind === "poll") {
+      if (action.op !== "vote") throw bad("Unknown poll action");
+      const data = JSON.parse(t.data_json ?? "{}") as { options?: string[] };
+      const option = Number(action.option);
+      if (!Number.isInteger(option) || option < 0 || option >= (data.options?.length ?? 0)) throw bad("Pick one of the options");
+      const votes = (state.votes as Record<string, number>) ?? {};
+      votes[actor.kind === "owner" ? "You" : actor.name] = option;
+      await this.setState(tackId, { votes }, actor);
+      await this.respond(tackId, "vote", { option, label: data.options![option] }, actor);
+      return this.stateOf(tackId);
+    }
+    throw bad("This tack has no actions");
+  }
+
+  private applyBuiltin(id: string, kind: Kind, data: Record<string, unknown>, actor: Actor, creating: boolean) {
+    if (kind === "note") {
+      const text = String(data.text ?? "");
+      if (!text) throw bad("A note needs data.text");
+      this.sql.exec("UPDATE tacks SET data_json = ? WHERE id = ?", JSON.stringify({ text: clip(text, 10_000) }), id);
+    } else if (kind === "checklist") {
+      const raw = (data.items as unknown[]) ?? [];
+      if (!Array.isArray(raw)) throw bad("data.items must be a list");
+      const prev = creating ? [] : ((this.stateOf(id).items as ChecklistItem[]) ?? []);
+      const items: ChecklistItem[] = raw.map((it) => {
+        const text = clip(typeof it === "string" ? it : String((it as { text?: string }).text ?? ""), 200);
+        const old = prev.find((p) => p.text === text);
+        const done = typeof it === "object" && it !== null && "done" in it ? !!(it as { done?: boolean }).done : old?.done ?? false;
+        return { id: old?.id ?? randomId(6), text, done, by: old?.by ?? actor.name };
+      }).filter((i) => i.text);
+      this.sql.exec("INSERT OR REPLACE INTO state (tack_id, key, value, updated_by, updated_at) VALUES (?, 'items', ?, ?, ?)", id, JSON.stringify(items), actorLabel(actor), now());
+      this.sql.exec("UPDATE tacks SET data_json = ? WHERE id = ?", JSON.stringify({}), id);
+    } else if (kind === "poll") {
+      const question = clip(String(data.question ?? ""), 200);
+      const options = ((data.options as unknown[]) ?? []).map((o) => clip(String(o), 120)).filter(Boolean);
+      if (!question || options.length < 2) throw bad("A poll needs data.question and at least two data.options");
+      this.sql.exec("UPDATE tacks SET data_json = ? WHERE id = ?", JSON.stringify({ question, options }), id);
+      if (creating) this.applyCard(id, { ask: question, ask_label: "Vote" });
+    } else if (kind === "link") {
+      const url = String(data.url ?? "");
+      if (!/^https?:\/\//.test(url)) throw bad("A link needs data.url starting with http:// or https://");
+      const keep = ["url", "title", "description", "site", "image", "author", "text", "posted_at"];
+      const clean = Object.fromEntries(keep.filter((k) => data[k] !== undefined).map((k) => [k, clip(String(data[k]), k === "text" ? 4000 : 400)]));
+      this.sql.exec("UPDATE tacks SET data_json = ? WHERE id = ?", JSON.stringify(clean), id);
+    }
+  }
+
+  private applyCard(id: string, card: CardInput) {
+    if (card.summary !== undefined) this.sql.exec("UPDATE tacks SET card_summary = ? WHERE id = ?", card.summary ? clip(card.summary, 200) : null, id);
+    if (card.ask !== undefined) {
+      this.sql.exec("UPDATE tacks SET card_ask = ?, card_ask_label = ?, card_ask_open = ? WHERE id = ?",
+        card.ask ? clip(card.ask, 200) : null, card.ask ? clip(card.ask_label ?? "Respond", 24) : null, card.ask ? 1 : 0, id);
+    } else if (card.ask_label !== undefined) {
+      this.sql.exec("UPDATE tacks SET card_ask_label = ? WHERE id = ?", card.ask_label ? clip(card.ask_label, 24) : null, id);
+    }
+  }
+
+  // ---- files -----------------------------------------------------------------
+
+  private async collectFiles(kind: Kind, input: TackInput): Promise<Map<string, FileRef>> {
+    const out = new Map<string, FileRef>();
+    const add = async (path: string, body: Uint8Array, type?: string) => {
+      const p = cleanPath(path);
+      out.set(p, { hash: await this.putBlob(body), type: type || typeFor(p), size: body.byteLength });
+    };
+    if (input.content !== undefined) {
+      const entry = defaultEntry(kind, input);
+      await add(entry, new TextEncoder().encode(String(input.content)));
+    }
+    for (const f of input.files ?? []) {
+      if (!f || typeof f.path !== "string") throw bad("Each file needs a path");
+      const body = f.encoding === "base64" ? b64ToBytes(String(f.content ?? "")) : new TextEncoder().encode(String(f.content ?? ""));
+      await add(f.path, body, f.type);
+    }
+    if (out.size > 300) throw bad("A tack can hold up to 300 files");
+    return out;
+  }
+
+  /** Imported files (from URLs) arrive as bytes. */
+  async createFileTack(input: { title: string; filename: string; bytes: ArrayBuffer; type?: string; section?: string | null; card?: CardInput; expires_in_hours?: number | null }, actor: Actor) {
+    return this.createTack({
+      kind: "file", title: input.title, section: input.section, card: input.card, expires_in_hours: input.expires_in_hours,
+      files: [{ path: input.filename, content: bytesToB64(new Uint8Array(input.bytes)), encoding: "base64", type: input.type }],
+    }, actor);
+  }
+
+  private async putBlob(body: Uint8Array): Promise<string> {
+    const hash = await sha256Hex(body);
+    if (this.one("SELECT 1 AS x FROM blobs WHERE hash = ?", hash)) return hash;
+    if (body.byteLength <= MAX_INLINE) {
+      this.sql.exec("INSERT INTO blobs (hash, body, size, in_r2) VALUES (?, ?, ?, 0)", hash, body, body.byteLength);
+    } else if (this.env.FILES) {
+      await this.env.FILES.put(`${this.meta("id")}/${hash}`, body);
+      this.sql.exec("INSERT INTO blobs (hash, body, size, in_r2) VALUES (?, NULL, ?, 1)", hash, body.byteLength);
+    } else {
+      throw bad(`This file is ${(body.byteLength / 1e6).toFixed(1)} MB. Without R2, Tack stores files up to 1.9 MB. Turn on R2 storage in Settings to add larger files.`);
+    }
+    return hash;
+  }
+
+  private async readBlob(hash: string): Promise<ArrayBuffer> {
+    const row = this.one<{ body: ArrayBuffer | null; in_r2: number }>("SELECT body, in_r2 FROM blobs WHERE hash = ?", hash);
+    if (!row) throw notFound("File content missing");
+    if (row.in_r2) {
+      const obj = await this.env.FILES?.get(`${this.meta("id")}/${hash}`);
+      if (!obj) throw notFound("File content missing from R2");
+      return obj.arrayBuffer();
+    }
+    return row.body!;
+  }
+
+  private filesOf(id: string, version: number): Map<string, FileRef> {
+    const row = this.one<{ files_json: string }>("SELECT files_json FROM versions WHERE tack_id = ? AND version = ?", id, version);
+    return new Map(Object.entries(row ? (JSON.parse(row.files_json) as Record<string, FileRef>) : {}));
+  }
+
+  private async writeVersion(id: string, version: number, files: Map<string, FileRef>, actor: Actor, note: string | null) {
+    this.sql.exec("INSERT OR REPLACE INTO versions (tack_id, version, files_json, note, created_by, created_at) VALUES (?, ?, ?, ?, ?, ?)",
+      id, version, JSON.stringify(Object.fromEntries(files)), note ? clip(note, 200) : null, actorLabel(actor), now());
+    this.sql.exec("UPDATE tacks SET version = ? WHERE id = ?", version, id);
+  }
+
+  private purgeTack(id: string) {
+    for (const q of ["DELETE FROM versions WHERE tack_id = ?", "DELETE FROM state WHERE tack_id = ?", "DELETE FROM responses WHERE tack_id = ?", "DELETE FROM tacks WHERE id = ?"]) this.sql.exec(q, id);
+    this.gcBlobs();
+  }
+
+  private gcBlobs() {
+    const used = new Set<string>();
+    for (const v of this.all<{ files_json: string }>("SELECT files_json FROM versions")) for (const f of Object.values(JSON.parse(v.files_json) as Record<string, FileRef>)) used.add(f.hash);
+    for (const b of this.all<{ hash: string; in_r2: number }>("SELECT hash, in_r2 FROM blobs")) {
+      if (used.has(b.hash)) continue;
+      this.sql.exec("DELETE FROM blobs WHERE hash = ?", b.hash);
+      if (b.in_r2) this.ctx.waitUntil(this.env.FILES?.delete(`${this.meta("id")}/${b.hash}`) ?? Promise.resolve());
+    }
+  }
+
+  private async purgeR2() {
+    if (!this.env.FILES) return;
+    const keys = this.all<{ hash: string }>("SELECT hash FROM blobs WHERE in_r2 = 1").map((b) => `${this.meta("id")}/${b.hash}`);
+    for (let i = 0; i < keys.length; i += 1000) await this.env.FILES.delete(keys.slice(i, i + 1000));
+  }
+
+  private getTackRow(id: string): TackRow {
+    this.requireBoard();
+    const t = this.one<TackRow>("SELECT * FROM tacks WHERE id = ? AND archived_at IS NULL", id);
+    if (!t || (t.expires_at && t.expires_at < now())) throw notFound("Tack not found");
+    return t;
+  }
+
+  private ensureSection(section: string) {
+    const sections = JSON.parse(this.meta("sections") ?? "[]") as string[];
+    if (!sections.includes(section)) this.setMeta("sections", JSON.stringify([...sections, section]));
+  }
+
+  // ---- live connections -------------------------------------------------------
+
+  async fetch(request: Request): Promise<Response> {
+    if (request.headers.get("upgrade") !== "websocket") return new Response("Expected a WebSocket", { status: 426 });
+    const viewer = request.headers.get("x-tack-viewer") ?? "Someone";
+    const pair = new WebSocketPair();
+    this.ctx.acceptWebSocket(pair[1], [viewer]);
+    pair[1].serializeAttachment({ viewer, at: now() });
+    this.broadcast({ t: "presence", presence: this.presence() });
+    return new Response(null, { status: 101, webSocket: pair[0] });
+  }
+
+  async webSocketMessage(ws: WebSocket, message: string | ArrayBuffer) {
+    if (message === "ping") ws.send("pong");
+  }
+
+  async webSocketClose(ws: WebSocket) {
+    try { ws.close(); } catch { /* already closed */ }
+    this.broadcast({ t: "presence", presence: this.presence() }, ws);
+  }
+
+  private presence() {
+    const viewers = new Set<string>();
+    for (const ws of this.ctx.getWebSockets()) {
+      const a = ws.deserializeAttachment() as { viewer?: string } | null;
+      if (a?.viewer) viewers.add(a.viewer);
+    }
+    const working = this.meta("working") ? (JSON.parse(this.meta("working")!) as { name: string; until: number; tack_id: string | null }) : null;
+    return { viewers: [...viewers], agent: working && working.until > now() ? working : null };
+  }
+
+  private broadcast(msg: unknown, except?: WebSocket) {
+    const data = JSON.stringify(msg);
+    for (const ws of this.ctx.getWebSockets()) {
+      if (ws === except) continue;
+      try { ws.send(data); } catch { /* closing */ }
+    }
+  }
+
+  private markWorking(actor: Actor, tackId: string | null, on = true) {
+    if (actor.kind !== "agent") return;
+    this.setMeta("working", on ? JSON.stringify({ name: actor.name, until: now() + WORKING_MS, tack_id: tackId }) : null);
+  }
+
+  /** Tells open screens and the Home index that something changed. */
+  private async changed(actor: Actor, tackId?: string, opts: { quiet?: boolean } = {}) {
+    this.setMeta("updated_at", String(now()));
+    this.broadcast({ t: "changed", tack_id: tackId ?? null, by: actor.name, quiet: !!opts.quiet, presence: this.presence() });
+    await homeStub(this.env).upsertBoard(this.summary());
+  }
+
+  private summary(): BoardSummary {
+    const info = this.boardInfo();
+    const tacks = this.all<TackRow>("SELECT * FROM tacks WHERE archived_at IS NULL AND (expires_at IS NULL OR expires_at > ?) ORDER BY position", now());
+    const status = this.meta("status") ? (JSON.parse(this.meta("status")!) as { text: string; by: string }) : null;
+    const working = this.presence().agent;
+    const statusTack = tacks.find((t) => t.status_text && t.status_at && t.status_at > now() - WORKING_MS);
+    return {
+      id: info.id, title: info.title, description: info.description, tack_count: tacks.length,
+      needs_you: tacks.filter((t) => t.card_ask_open).length,
+      working: working ? (statusTack ? `${statusTack.status_by} is ${lowerFirst(statusTack.status_text!)}` : status?.text ?? `${working.name} is working`) : null,
+      cover_json: JSON.stringify(tacks.slice(-5).reverse().map((t) => ({ kind: t.kind, title: t.title }))),
+      agent_id: info.agent_id, updated_at: Number(this.meta("updated_at") ?? now()), expires_at: info.expires_at, shared: 0,
+    };
+  }
+
+  // ---- wake-ups and expiry -----------------------------------------------------
+
+  private async queueWake() {
+    const due = now() + BATCH_MS;
+    this.sql.exec("UPDATE responses SET delivery_note = 'waiting' WHERE delivered_at IS NULL AND picked_up_at IS NULL AND delivery_note IS NULL");
+    const pending = this.meta("wake_due");
+    if (!pending || Number(pending) < now()) this.setMeta("wake_due", String(due));
+    await this.scheduleAlarm();
+  }
+
+  private async scheduleAlarm() {
+    const candidates: number[] = [];
+    const wake = this.meta("wake_due");
+    if (wake) candidates.push(Number(wake));
+    const retry = this.one<{ n: number }>("SELECT MIN(next_at) AS n FROM deliveries WHERE status = 'retrying'")?.n;
+    if (retry) candidates.push(retry);
+    const exp = this.one<{ n: number }>("SELECT MIN(expires_at) AS n FROM tacks WHERE expires_at IS NOT NULL AND archived_at IS NULL")?.n;
+    if (exp) candidates.push(exp);
+    const boardExp = this.meta("expires_at");
+    if (boardExp) candidates.push(Number(boardExp));
+    if (!candidates.length) return;
+    const next = Math.max(Math.min(...candidates), now() + 1000);
+    const current = await this.ctx.storage.getAlarm();
+    if (!current || current > next) await this.ctx.storage.setAlarm(next);
+  }
+
+  async alarm() {
+    if (!this.exists()) return;
+    const t = now();
+    const boardExp = this.meta("expires_at");
+    if (boardExp && Number(boardExp) <= t) {
+      await this.deleteBoard({ kind: "owner", id: "system", name: "Tack" });
+      return;
+    }
+    for (const row of this.all<{ id: string }>("SELECT id FROM tacks WHERE expires_at IS NOT NULL AND expires_at <= ?", t)) this.purgeTack(row.id);
+
+    const wake = this.meta("wake_due");
+    if (wake && Number(wake) <= t) {
+      this.setMeta("wake_due", null);
+      await this.startWake();
+    }
+    for (const d of this.all<{ id: number }>("SELECT id FROM deliveries WHERE status = 'retrying' AND next_at <= ?", t)) await this.attemptDelivery(d.id);
+    await this.changed({ kind: "owner", id: "system", name: "Tack" }, undefined, { quiet: true });
+    await this.scheduleAlarm();
+  }
+
+  private async startWake() {
+    const pending = this.all<ResponseRow>("SELECT * FROM responses WHERE delivered_at IS NULL AND picked_up_at IS NULL AND delivery_note = 'waiting'");
+    if (!pending.length) return;
+    const agentId = this.meta("agent_id") ?? PRIMARY_AGENT;
+    const agent = await homeStub(this.env).getAgent(agentId);
+    const method = agent?.wake_method ?? "checkin";
+    const ids = pending.map((p) => p.id);
+    const mark = (note: string) => this.sql.exec(`UPDATE responses SET delivery_note = ? WHERE id IN (${ids.map(() => "?").join(",")})`, note, ...ids);
+    if (method !== "webhook" || !agent?.wake_url) {
+      mark(method === "none" ? "manual" : "checkin");
+      return;
+    }
+    this.sql.exec("INSERT INTO deliveries (agent_id, response_ids, method, status, attempts, next_at, created_at) VALUES (?, ?, 'webhook', 'retrying', 0, ?, ?)",
+      agentId, JSON.stringify(ids), now(), now());
+    const id = this.one<{ id: number }>("SELECT last_insert_rowid() AS id")!.id;
+    mark("sending");
+    await this.attemptDelivery(id);
+  }
+
+  private async attemptDelivery(deliveryId: number) {
+    const d = this.one<{ id: number; agent_id: string; response_ids: string; attempts: number }>("SELECT * FROM deliveries WHERE id = ?", deliveryId);
+    if (!d) return;
+    const ids = JSON.parse(d.response_ids) as number[];
+    const agent = await homeStub(this.env).getAgent(d.agent_id);
+    const rows = ids.map((id) => this.responseView(id));
+    const info = this.boardInfo();
+    const result = agent ? await deliverWake(this.env, agent, info, rows, `${this.meta("id")}-${deliveryId}`) : { ok: false, error: "Agent no longer exists" };
+    const attempts = d.attempts + 1;
+    if (result.ok) {
+      this.sql.exec("UPDATE deliveries SET status = 'delivered', attempts = ?, delivered_at = ?, last_error = NULL WHERE id = ?", attempts, now(), deliveryId);
+      this.sql.exec(`UPDATE responses SET delivered_at = ?, delivery_note = 'webhook' WHERE id IN (${ids.map(() => "?").join(",")})`, now(), ...ids);
+      this.log({ kind: "owner", id: "system", name: "Tack" }, `woke ${agent!.name} by webhook`, rows[0]?.tack_id ?? null);
+    } else if (attempts >= RETRY_MS.length || !agent) {
+      this.sql.exec("UPDATE deliveries SET status = 'failed', attempts = ?, last_error = ? WHERE id = ?", attempts, result.error ?? null, deliveryId);
+      this.sql.exec(`UPDATE responses SET delivery_note = 'failed' WHERE id IN (${ids.map(() => "?").join(",")})`, ...ids);
+    } else {
+      this.sql.exec("UPDATE deliveries SET attempts = ?, next_at = ?, last_error = ? WHERE id = ?", attempts, now() + RETRY_MS[attempts - 1], result.error ?? null, deliveryId);
+      this.sql.exec(`UPDATE responses SET delivery_note = 'retrying' WHERE id IN (${ids.map(() => "?").join(",")})`, ...ids);
+    }
+    await this.changed({ kind: "owner", id: "system", name: "Tack" }, rows[0]?.tack_id, { quiet: true });
+  }
+
+  /** "Remind Grok": wake the agent again for anything still waiting. */
+  async remind(actor: Actor) {
+    this.sql.exec("UPDATE responses SET delivery_note = 'waiting', delivered_at = NULL WHERE picked_up_at IS NULL");
+    this.setMeta("wake_due", String(now()));
+    this.log(actor, "asked for a reminder", null);
+    await this.scheduleAlarm();
+    return { ok: true };
+  }
+
+  deliveries(limit = 20) {
+    return this.all("SELECT id, agent_id, method, status, attempts, last_error, created_at, delivered_at FROM deliveries ORDER BY id DESC LIMIT ?", limit);
+  }
+}
+
+// ---- pure helpers -------------------------------------------------------------
+
+interface ChecklistItem {
+  id: string;
+  text: string;
+  done: boolean;
+  by?: string;
+}
+
+function defaultEntry(kind: Kind, input: TackInput): string {
+  if (input.entry) return cleanPath(input.entry);
+  if (kind === "doc" || kind === "deck") return "index.md";
+  if (kind === "file") return input.files?.[0]?.path ? cleanPath(input.files[0].path) : "file";
+  return "index.html";
+}
+
+export function publicTack(t: TackRow) {
+  return {
+    id: t.id, kind: t.kind, title: t.title, section: t.section, version: t.version, entry: t.entry,
+    data: t.data_json ? JSON.parse(t.data_json) : undefined,
+    status: t.status_text && t.status_at && t.status_at > now() - hours(1) ? { text: t.status_text, by: t.status_by, at: t.status_at } : null,
+    card: { summary: t.card_summary, ask: t.card_ask_open ? t.card_ask : null, ask_label: t.card_ask_open ? t.card_ask_label : null },
+    created_by: t.created_by, created_at: t.created_at, updated_at: t.updated_at, expires_at: t.expires_at,
+  };
+}
+
+function actorLabel(a: Actor) {
+  return a.kind === "owner" ? (a.id === "system" ? a.name : "You") : a.name;
+}
+
+function clip(s: string, n: number) {
+  return String(s ?? "").trim().slice(0, n);
+}
+
+function article(kind: Kind) {
+  return { page: "a page", app: "an app", doc: "a doc", deck: "a deck", file: "a file", note: "a note", checklist: "a checklist", poll: "a poll", link: "a link" }[kind];
+}
+
+function lowerFirst(s: string) {
+  return s ? s[0].toLowerCase() + s.slice(1) : s;
+}
+
+function summarize(type: string, data: unknown): string {
+  if (data && typeof data === "object") {
+    const d = data as Record<string, unknown>;
+    const v = d.label ?? d.choice ?? d.option ?? d.text ?? d.comment ?? d.value;
+    if (v !== undefined) return clip(`${type}: ${String(v)}`, 120);
+  }
+  return type;
+}
+
+export function bytesToB64(bytes: Uint8Array): string {
+  let s = "";
+  for (let i = 0; i < bytes.length; i += 0x8000) s += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+  return btoa(s);
+}

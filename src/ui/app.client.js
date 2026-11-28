@@ -1,0 +1,552 @@
+// Tack's own pages: home, board, tack and settings. Plain JavaScript, no framework.
+(() => {
+  "use strict";
+  const C = window.__TACK__ || {};
+  const app = document.getElementById("app");
+
+  // ---- helpers ---------------------------------------------------------------
+  const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
+  const api = async (path, opts = {}) => {
+    const res = await fetch(path, {
+      ...opts,
+      credentials: "same-origin",
+      headers: { "content-type": "application/json", ...(C.share ? { "x-tack-share": C.share } : {}), ...(opts.headers || {}) },
+      body: opts.body && typeof opts.body !== "string" ? JSON.stringify(opts.body) : opts.body,
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.error || "Something went wrong");
+    return data;
+  };
+  let toastTimer;
+  const toast = (text) => {
+    const el = document.getElementById("toast");
+    el.textContent = text;
+    el.classList.add("show");
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => el.classList.remove("show"), 2200);
+  };
+  const ago = (t) => {
+    if (!t) return "";
+    const s = Math.max(1, Math.round((Date.now() - t) / 1000));
+    if (s < 45) return "just now";
+    const m = Math.round(s / 60); if (m < 60) return m + " min ago";
+    const h = Math.round(m / 60); if (h < 36) return h + (h === 1 ? " hour ago" : " hours ago");
+    const d = Math.round(h / 24); return d === 1 ? "yesterday" : d + " days ago";
+  };
+  const until = (t) => {
+    const h = Math.round((t - Date.now()) / 3600000);
+    if (h < 1) return "in under an hour";
+    if (h < 36) return "in " + h + (h === 1 ? " hour" : " hours");
+    return "in " + Math.round(h / 24) + " days";
+  };
+  const initial = (name) => (String(name || "?").trim()[0] || "?").toUpperCase();
+  const tackHref = (id) => (C.share ? `/s/${C.share}/t/${id}` : `/b/${C.boardId}/t/${id}`);
+  const boardHref = () => (C.share ? `/s/${C.share}` : `/b/${C.boardId}`);
+  const plural = (n, one, many) => n + " " + (n === 1 ? one : many);
+
+  const I = {
+    pin: '<svg viewBox="0 0 20 20" width="18" height="18" aria-hidden="true"><circle cx="10" cy="7.5" r="5.5" fill="currentColor"></circle><path d="M10 13v6" stroke="currentColor" stroke-width="2" stroke-linecap="round"></path></svg>',
+    back: '<svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M15 6l-6 6 6 6"></path></svg>',
+    next: '<svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 6l6 6-6 6"></path></svg>',
+    plus: '<svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"></path></svg>',
+    pulse: '<svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12h4l3-7 4 14 3-7h2"></path></svg>',
+    check: '<svg viewBox="0 0 24 24"><path d="M5 12l4 4L19 7"></path></svg>',
+    gear: '<svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3"></circle><path d="M12 3v2M12 19v2M3 12h2M19 12h2M5.6 5.6l1.4 1.4M17 17l1.4 1.4M5.6 18.4L7 17M17 7l1.4-1.4"></path></svg>',
+    open: '<svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M14 4h6v6M20 4l-9 9M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5"></path></svg>',
+  };
+  const KIND = {
+    page: ["Page", '<rect x="4" y="4" width="16" height="16" rx="3"></rect><path d="M8 9h8M8 13h8M8 17h5"></path>'],
+    app: ["App", '<rect x="3" y="4" width="18" height="16" rx="3"></rect><path d="M3 9h18M7 6.5h.01"></path>'],
+    doc: ["Doc", '<path d="M6 3h9l4 4v14H6z"></path><path d="M9 12h7M9 16h5"></path>'],
+    deck: ["Deck", '<rect x="3" y="5" width="18" height="12" rx="2"></rect><path d="M12 17v3M8 20h8"></path>'],
+    file: ["File", '<path d="M6 3h9l4 4v14H6z"></path>'],
+    note: ["Note", '<path d="M5 4h14v12l-4 4H5z"></path><path d="M15 20v-4h4"></path>'],
+    checklist: ["Checklist", '<path d="M5 12l4 4L19 6"></path>'],
+    poll: ["Poll", '<path d="M4 20V10M10 20V4M16 20v-7M21 20H3"></path>'],
+    link: ["Link", '<path d="M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1 1"></path><path d="M14 10a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1-1"></path>'],
+  };
+  const kindLabel = (k) => `<span class="kind"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true">${(KIND[k] || KIND.page)[1]}</svg>${(KIND[k] || KIND.page)[0]}</span>`;
+  const freeform = (k) => ["page", "app", "doc", "deck", "file"].includes(k);
+
+  // ---- live connection ---------------------------------------------------------
+  function live(onMessage) {
+    let ws, tries = 0, poll;
+    const open = () => {
+      const proto = location.protocol === "https:" ? "wss:" : "ws:";
+      ws = new WebSocket(`${proto}//${location.host}/ui/b/${C.boardId}/live${C.share ? "?s=" + encodeURIComponent(C.share) : ""}`);
+      ws.onopen = () => { tries = 0; clearInterval(poll); poll = null; };
+      ws.onmessage = (e) => { if (e.data === "pong") return; try { onMessage(JSON.parse(e.data)); } catch {} };
+      ws.onclose = () => {
+        if (!poll) poll = setInterval(() => onMessage({ t: "changed", quiet: true }), 15000);
+        setTimeout(open, Math.min(30000, 1000 * 2 ** tries++));
+      };
+    };
+    open();
+    setInterval(() => { if (ws && ws.readyState === 1) ws.send("ping"); }, 30000);
+    document.addEventListener("visibilitychange", () => { if (!document.hidden) onMessage({ t: "changed", quiet: true }); });
+  }
+
+  function debounce(fn, ms) {
+    let t;
+    return (...a) => { clearTimeout(t); t = setTimeout(() => fn(...a), ms); };
+  }
+
+  // ---- shared chrome -----------------------------------------------------------
+  async function sidebar(activeId) {
+    if (!C.owner) return "";
+    let boards = [];
+    try { boards = (await api("/ui/home")).boards; } catch {}
+    return `<nav class="side" aria-label="Boards">
+      <a class="brand" href="/">${I.pin}Tack</a>
+      <div style="display:flex;flex-direction:column;gap:2px">
+        <div class="navlabel">Boards</div>
+        ${boards.map((b) => `<a class="nav${b.id === activeId ? " on" : ""}" href="/b/${b.id}"><span class="grow">${esc(b.title)}</span>${b.needs_you ? `<span class="chip inv" style="padding:2px 7px">${b.needs_you}</span>` : b.working ? `<span class="dots" title="${esc(b.working)}"><i></i><i></i><i></i></span>` : ""}</a>`).join("")}
+        <button class="nav" id="newBoard" style="border:0;background:none;color:var(--mut);cursor:pointer;text-align:left">${I.plus}New board</button>
+      </div>
+      <div style="margin-top:auto"><a class="nav" href="/settings">${I.gear}Settings</a></div>
+    </nav>`;
+  }
+
+  function bindSidebar() {
+    const nb = document.getElementById("newBoard");
+    if (nb) nb.onclick = async () => {
+      try { const b = await api("/ui/boards", { method: "POST", body: { title: "New board" } }); location.href = `/b/${b.id}`; } catch (e) { toast(e.message); }
+    };
+  }
+
+  function presenceHTML(p) {
+    if (!p) return "";
+    const out = [];
+    if (p.agent) out.push(`<span class="av" title="${esc(p.agent.name)} is working">${esc(initial(p.agent.name))}<span class="pulse"></span></span>`);
+    for (const v of p.viewers || []) if (v !== C.viewer) out.push(`<span class="av" title="${esc(v)} is here">${esc(initial(v))}</span>`);
+    return out.join("");
+  }
+
+  // ---- share sheet --------------------------------------------------------------
+  function openShare(opts) {
+    const state = { what: opts.tackId ? "tack" : "board", access: "respond", exp: "168" };
+    const scrim = document.createElement("div");
+    scrim.className = "scrim";
+    document.body.appendChild(scrim);
+    const close = () => scrim.remove();
+    scrim.addEventListener("click", (e) => { if (e.target === scrim) close(); });
+    document.addEventListener("keydown", function k(e) { if (e.key === "Escape") { close(); document.removeEventListener("keydown", k); } });
+    const seg = (key, items) => `<div class="seg" style="grid-template-columns:repeat(${items.length},minmax(0,1fr))">${items.map(([v, l]) => `<button data-k="${key}" data-v="${v}" aria-pressed="${state[key] === v}">${l}</button>`).join("")}</div>`;
+    const hints = { "24": "Good for a quick look.", "168": "Long enough for a trip or a project week.", "720": "For something people will come back to.", never: "Stays open until you revoke it. It's always listed below." };
+    let link = null, links = [];
+    const render = () => {
+      scrim.innerHTML = `<div class="sheet" role="dialog" aria-label="Share">
+        <div><h2>Share</h2><p class="mut" style="margin:2px 0 0;font-size:13px">Anyone with the link can open it. No account needed.</p></div>
+        ${opts.tackId ? `<div><p class="lbl">What</p>${seg("what", [["board", "Whole board"], ["tack", "Just this tack"]])}</div>` : ""}
+        <div><p class="lbl">They can</p>${seg("access", [["view", "View"], ["respond", "View and respond"]])}</div>
+        <div><p class="lbl">Link stops working</p>${seg("exp", [["24", "1 day"], ["168", "7 days"], ["720", "30 days"], ["never", "Never"]])}
+          <p class="mut" style="margin:6px 0 0;font-size:12.5px">${hints[state.exp]}</p></div>
+        <div><label class="lbl" for="shareLabel">Who it's for (optional)</label><input id="shareLabel" placeholder="Sam" style="width:100%;font:inherit;padding:9px 11px;border-radius:10px;border:1px solid var(--line);background:var(--bg);color:var(--fg)"></div>
+        ${link ? `<div class="linkbox"><span>${esc(link)}</span><button class="btn" id="copyLink">Copy</button></div>` : `<button class="btn primary" id="makeLink" style="height:42px">Create link</button>`}
+        <div class="links"><p class="lbl" style="margin:0">Active links</p>${links.length ? links.map((l) => `<div class="l"><div style="flex:1;min-width:0"><div style="font-weight:500">${esc(l.label || (l.tack_id ? "One tack" : "Whole board"))}</div><div class="mut" style="font-size:12px">${l.tack_id ? "One tack" : "Whole board"} · ${l.access === "respond" ? "can respond" : "view only"} · ${l.expires_at ? "ends " + until(l.expires_at) : "never expires"} · ${l.last_opened_at ? "opened " + ago(l.last_opened_at) : "not opened yet"}</div></div><button class="linkbtn" data-revoke="${l.id}">Revoke</button></div>`).join("") : `<p class="mut" style="font-size:13px;margin:6px 0 0">No links yet.</p>`}</div>
+      </div>`;
+      scrim.querySelectorAll(".seg button").forEach((b) => (b.onclick = () => { state[b.dataset.k] = b.dataset.v; link = null; render(); }));
+      const mk = scrim.querySelector("#makeLink");
+      if (mk) mk.onclick = async () => {
+        try {
+          const s = await api("/ui/shares", { method: "POST", body: { board_id: C.boardId, tack_id: state.what === "tack" ? opts.tackId : null, access: state.access, expires_in_hours: state.exp === "never" ? null : Number(state.exp), label: scrim.querySelector("#shareLabel").value.trim() || null } });
+          link = s.url;
+          try { await navigator.clipboard.writeText(link); toast("Link copied"); } catch {}
+          await loadLinks(); render();
+        } catch (e) { toast(e.message); }
+      };
+      const cp = scrim.querySelector("#copyLink");
+      if (cp) cp.onclick = async () => { try { await navigator.clipboard.writeText(link); toast("Link copied"); } catch { toast("Select the link to copy it"); } };
+      scrim.querySelectorAll("[data-revoke]").forEach((b) => (b.onclick = async () => { await api(`/ui/shares/${b.dataset.revoke}`, { method: "DELETE" }); toast("Link revoked"); await loadLinks(); render(); }));
+    };
+    const loadLinks = async () => { try { links = (await api(`/ui/shares?board=${C.boardId}`)).shares; } catch { links = []; } };
+    loadLinks().then(render);
+    render();
+  }
+
+  // ---- cards ---------------------------------------------------------------------
+  function preview(t) {
+    if (!t.content_url) return "";
+    return `<div class="prev"><iframe src="${esc(t.content_url)}" loading="lazy" tabindex="-1" aria-hidden="true" sandbox="allow-scripts" title=""></iframe></div>`;
+  }
+
+  function nativeCard(t, interactive) {
+    const d = t.data || {};
+    const s = t.state || {};
+    if (t.kind === "note") return `<div class="native" style="white-space:pre-wrap;line-height:1.5">${esc((d.text || "").slice(0, 400))}</div>`;
+    if (t.kind === "checklist") {
+      const items = s.items || [];
+      const done = items.filter((i) => i.done).length;
+      const pct = items.length ? Math.round((done / items.length) * 100) : 0;
+      return `<div style="display:flex;flex-direction:column;gap:6px"><div class="foot" style="margin:0"><span>${done} of ${items.length} done</span><span>${pct}%</span></div>
+        <div class="bar"><span style="width:${pct}%"></span></div>
+        ${items.slice(0, 5).map((i) => `<button class="check${i.done ? " done" : ""}" data-toggle="${esc(i.id)}" ${interactive ? "" : "disabled"}><span class="box"></span><span class="t">${esc(i.text)}</span></button>`).join("")}
+        ${items.length > 5 ? `<span class="mut" style="font-size:12px">${items.length - 5} more</span>` : ""}</div>`;
+    }
+    if (t.kind === "poll") return pollHTML(t, interactive);
+    if (t.kind === "link") {
+      return `<div class="native">${d.author ? `<div style="font-weight:500">${esc(d.author)}</div>` : ""}${d.text ? `<div style="line-height:1.5">${esc(d.text.slice(0, 280))}</div>` : d.description ? `<div class="mut">${esc(d.description.slice(0, 200))}</div>` : ""}<div class="mut mono" style="font-size:11.5px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(d.site || hostOf(d.url))}</div></div>`;
+    }
+    return "";
+  }
+
+  function pollHTML(t, interactive) {
+    const d = t.data || {};
+    const votes = (t.state && t.state.votes) || {};
+    const counts = (d.options || []).map((_, i) => Object.values(votes).filter((v) => v === i).length);
+    const total = counts.reduce((a, b) => a + b, 0);
+    const mine = votes[C.viewer === "You" ? "You" : C.viewer];
+    return `<div style="display:flex;flex-direction:column;gap:6px">${(d.options || []).map((o, i) => `<button class="opt${mine === i ? " mine" : ""}" data-vote="${i}" ${interactive ? "" : "disabled"}><span class="fillbar" style="width:${total ? Math.round((counts[i] / total) * 100) : 0}%"></span><span>${esc(o)}</span><span class="mut">${counts[i]}</span></button>`).join("")}<span class="mut" style="font-size:12px">${plural(total, "vote", "votes")}</span></div>`;
+  }
+
+  const hostOf = (u) => { try { return new URL(u).host.replace(/^www\./, ""); } catch { return ""; } };
+
+  function cardHTML(t, canRespond) {
+    const status = t.status ? `<div class="status"><span class="dots"><i></i><i></i><i></i></span>${esc(t.status.by)} is ${esc(lowerFirst(t.status.text))}</div>` : "";
+    const ask = t.card && t.card.ask;
+    const footRight = ask ? `<span class="chip inv">${esc(t.card.ask_label || "Respond")}</span>`
+      : t.waiting_responses ? `<span class="chip">${plural(t.waiting_responses, "response", "responses")} waiting</span>`
+      : t.expires_at ? `<span>ends ${until(t.expires_at)}</span>` : `<span>${ago(t.updated_at)}</span>`;
+    return `<article class="card${ask ? " ask" : ""}" data-href="${tackHref(t.id)}" tabindex="0" role="link" aria-label="${esc(t.title)}">
+      ${freeform(t.kind) ? preview(t) : ""}
+      <div><h3>${esc(t.title)}</h3>${ask ? `<p class="sum">${esc(t.card.ask)}</p>` : t.card && t.card.summary ? `<p class="sum">${esc(t.card.summary)}</p>` : ""}</div>
+      ${freeform(t.kind) ? "" : nativeCard(t, canRespond)}
+      ${status}
+      <div class="foot">${kindLabel(t.kind)}${footRight}</div>
+    </article>`;
+  }
+
+  const lowerFirst = (s) => (s ? s[0].toLowerCase() + s.slice(1) : "");
+
+  function bindCards(root, onAction) {
+    root.querySelectorAll(".card[data-href]").forEach((c) => {
+      c.addEventListener("click", (e) => { if (e.target.closest("button,a,input")) return; location.href = c.dataset.href; });
+      c.addEventListener("keydown", (e) => { if (e.key === "Enter" && e.target === c) location.href = c.dataset.href; });
+    });
+    root.querySelectorAll("[data-toggle]").forEach((b) => (b.onclick = (e) => { e.stopPropagation(); onAction(b.closest("[data-tack]")?.dataset.tack || b.closest(".card").dataset.href.split("/").pop(), { op: "toggle", id: b.dataset.toggle }); }));
+    root.querySelectorAll("[data-vote]").forEach((b) => (b.onclick = (e) => { e.stopPropagation(); onAction(b.closest("[data-tack]")?.dataset.tack || b.closest(".card").dataset.href.split("/").pop(), { op: "vote", option: Number(b.dataset.vote) }); }));
+    scalePreviews(root);
+  }
+
+  const ro = "ResizeObserver" in window ? new ResizeObserver((entries) => {
+    for (const e of entries) { const f = e.target.querySelector("iframe"); if (f) f.style.transform = `scale(${e.contentRect.width / 960})`; }
+  }) : null;
+  function scalePreviews(root) {
+    root.querySelectorAll(".prev").forEach((p) => {
+      const f = p.querySelector("iframe");
+      if (f) f.style.transform = `scale(${p.clientWidth / 960})`;
+      if (ro) ro.observe(p);
+    });
+  }
+
+  // ---- board page ------------------------------------------------------------------
+  async function boardPage() {
+    let snap, side = await sidebar(C.boardId), activityOpen = false;
+    const load = async () => {
+      try { snap = await api(`/ui/b/${C.boardId}`); }
+      catch (e) { app.innerHTML = `<div class="signin"><div>${I.pin}<h1>Board not found</h1><p>${esc(e.message)}</p></div></div>`; return; }
+      render();
+    };
+    const act = async (tackId, action) => {
+      try { await api(`/ui/b/${C.boardId}/t/${tackId}/action`, { method: "POST", body: action }); await load(); }
+      catch (e) { toast(e.message); }
+    };
+    const render = () => {
+      const b = snap.board;
+      document.title = b.title + " · Tack";
+      const canRespond = snap.me.can_respond;
+      const asks = snap.tacks.filter((t) => t.card && t.card.ask);
+      const rest = snap.tacks.filter((t) => !(t.card && t.card.ask));
+      const sections = [...new Set([...(b.sections || []), ...rest.map((t) => t.section).filter(Boolean)])];
+      const unsectioned = rest.filter((t) => !t.section);
+      const block = (title, list) => list.length ? `<section class="sec" aria-label="${esc(title)}"><h2>${esc(title)} <span>${list.length}</span></h2><div class="grid">${list.map((t) => cardHTML(t, canRespond)).join("")}</div></section>` : "";
+      const working = snap.presence && snap.presence.agent;
+      app.innerHTML = `<div class="app">${side}<div class="main">
+        <header class="top">
+          <div class="crumb">${C.owner ? `<a href="/">Boards</a><span aria-hidden="true">/</span>` : `${I.pin}`}<b>${esc(b.title)}</b></div>
+          <div class="who">${presenceHTML(snap.presence)}</div>
+          <button class="btn" id="actBtn" aria-pressed="${activityOpen}">${I.pulse}<span>Activity</span></button>
+          ${C.owner ? `<button class="btn primary" id="shareBtn">Share</button>` : ""}
+        </header>
+        <div class="boardwrap">
+          <div class="boardbody">
+            <div class="bhead"><h1>${esc(b.title)}</h1>${b.description ? `<p>${esc(b.description)}</p>` : ""}
+              ${working ? `<div class="status" style="margin-top:10px"><span class="dots"><i></i><i></i><i></i></span>${esc(working.name)} is working on this board</div>` : ""}</div>
+            ${asks.length ? `<section class="sec" aria-label="Needs you"><h2>Needs you <span>${asks.length}</span></h2><div class="grid">${asks.map((t) => cardHTML(t, canRespond)).join("")}</div></section>` : ""}
+            ${sections.map((s) => block(s, rest.filter((t) => t.section === s))).join("")}
+            ${block(sections.length ? "Other" : "Tacks", unsectioned)}
+            ${snap.tacks.length ? "" : `<div class="empty">${I.pin}<h2>Nothing tacked here yet</h2><p>Ask your agent to tack something to “${esc(b.title)}”.</p></div>`}
+          </div>
+          <aside class="activity${activityOpen ? " open" : ""}" aria-label="Activity" ${activityOpen ? "" : ""}>
+            <div style="display:flex;justify-content:space-between;align-items:center"><h2>Activity</h2><button class="btn ghost icon" id="closeAct" aria-label="Close activity">✕</button></div>
+            ${snap.activity.map((a) => `<div class="ev"><span class="av" style="box-shadow:none">${esc(initial(a.actor))}</span><div><div><b style="font-weight:500">${esc(a.actor)}</b> ${esc(a.verb)}${a.tack_id && !a.verb.startsWith("tacked") ? " " + esc(titleOf(a.tack_id)) : ""}${a.detail && a.verb.startsWith("tacked") ? " · " + esc(a.detail) : ""}</div><div class="when">${ago(a.created_at)}</div></div></div>`).join("") || `<p class="mut" style="font-size:13px">Nothing yet.</p>`}
+          </aside>
+        </div></div></div>`;
+      bindSidebar();
+      bindCards(app, act);
+      const ab = document.getElementById("actBtn");
+      ab.onclick = () => { activityOpen = !activityOpen; render(); };
+      document.getElementById("closeAct").onclick = () => { activityOpen = false; render(); };
+      const sb = document.getElementById("shareBtn");
+      if (sb) sb.onclick = () => openShare({});
+    };
+    const titleOf = (id) => (snap.tacks.find((t) => t.id === id) || {}).title || "";
+    await load();
+    const refresh = debounce(load, 250);
+    live((m) => {
+      if (m.t === "gone") { app.innerHTML = `<div class="signin"><div>${I.pin}<h1>This board was deleted</h1></div></div>`; return; }
+      if (m.t === "presence" && snap) { snap.presence = m.presence; const w = document.querySelector(".who"); if (w) w.innerHTML = presenceHTML(m.presence); return; }
+      if (m.t === "changed" || m.t === "state") refresh();
+    });
+  }
+
+  // ---- tack page ---------------------------------------------------------------------
+  async function tackPage() {
+    let cur, version = null, tab = "responses", frame = null, side = C.singleTack ? "" : "";
+    const load = async () => {
+      try { cur = await api(`/ui/b/${C.boardId}/t/${C.tackId}`); }
+      catch (e) { app.innerHTML = `<div class="signin"><div>${I.pin}<h1>Tack not found</h1><p>${esc(e.message)}</p>${C.singleTack ? "" : `<p><a class="btn" href="${boardHref()}">Back to the board</a></p>`}</div></div>`; return false; }
+      return true;
+    };
+    const render = (full) => {
+      const t = cur.tack;
+      document.title = t.title + " · Tack";
+      const canRespond = cur.me.can_respond;
+      const header = `<header class="top">
+        ${C.singleTack ? `<div class="crumb">${I.pin}<b>${esc(t.title)}</b></div>` : `<a class="btn ghost" href="${boardHref()}">${I.back}<span>${esc(cur.board.title)}</span></a>
+        <div class="crumb" style="justify-content:center"><b>${esc(t.title)}</b>${t.version > 1 ? `<span class="mono mut" style="font-size:11.5px;background:var(--soft);padding:2px 6px;border-radius:6px">v${t.version}</span>` : ""}</div>
+        <div style="display:flex;align-items:center;gap:2px;font-size:12.5px" class="mut">
+          <a class="btn icon ghost" ${cur.prev ? `href="${tackHref(cur.prev)}"` : 'aria-disabled="true" style="opacity:.35;pointer-events:none"'} aria-label="Previous tack">${I.back}</a>
+          <span>${cur.position} of ${cur.count}</span>
+          <a class="btn icon ghost" ${cur.next ? `href="${tackHref(cur.next)}"` : 'aria-disabled="true" style="opacity:.35;pointer-events:none"'} aria-label="Next tack">${I.next}</a></div>`}
+        <div class="who">${presenceHTML(cur.presence)}</div>
+        ${cur.content_url ? `<a class="btn ghost icon" href="${esc(cur.content_url)}" target="_blank" rel="noopener" aria-label="Open on its own">${I.open}</a>` : ""}
+        ${C.owner ? `<button class="btn primary" id="shareBtn">Share</button>` : ""}
+      </header>`;
+      if (full || !frame) {
+        app.innerHTML = `<div class="app"><div class="main">${header}<div class="tackwrap"><div class="stage" id="stage"></div><aside class="panel" id="panel" aria-label="Details"></aside></div></div></div>`;
+        renderStage(canRespond);
+      } else {
+        app.querySelector(".top").outerHTML = header;
+      }
+      renderPanel();
+      const sb = document.getElementById("shareBtn");
+      if (sb) sb.onclick = () => openShare({ tackId: C.tackId });
+    };
+    const renderStage = (canRespond) => {
+      const stage = document.getElementById("stage");
+      const t = cur.tack;
+      if (cur.content_url) {
+        version = t.version;
+        stage.innerHTML = `<iframe id="frame" src="${esc(cur.content_url)}" title="${esc(t.title)}" sandbox="allow-scripts allow-forms allow-popups allow-popups-to-escape-sandbox allow-modals allow-downloads allow-presentation" allow="fullscreen; clipboard-write; autoplay"></iframe>`;
+        frame = document.getElementById("frame");
+      } else {
+        frame = "native";
+        version = t.version;
+        stage.innerHTML = `<div class="nativewrap"><div class="nativecard" data-tack="${t.id}"><h1>${esc(t.kind === "poll" ? (t.data || {}).question : t.title)}</h1>${nativeFull(t, canRespond)}</div></div>`;
+        bindNative(stage);
+      }
+    };
+    const nativeFull = (t, canRespond) => {
+      const d = t.data || {};
+      if (t.kind === "note") return `<div style="white-space:pre-wrap;font-size:15.5px;line-height:1.6">${esc(d.text)}</div>`;
+      if (t.kind === "checklist") {
+        const items = (t.state && t.state.items) || [];
+        return `${items.map((i) => `<button class="check${i.done ? " done" : ""}" data-toggle="${esc(i.id)}" ${canRespond ? "" : "disabled"} style="font-size:15px;min-height:44px"><span class="box"></span><span class="t">${esc(i.text)}</span>${i.done && i.by ? `<span class="mut" style="margin-left:auto;font-size:12px">${esc(i.by)}</span>` : ""}</button>`).join("")}
+          ${canRespond ? `<form id="addItem" style="display:flex;gap:8px;margin-top:6px"><input name="text" placeholder="Add an item" aria-label="Add an item" style="flex:1;font:inherit;padding:10px 12px;border-radius:10px;border:1px solid var(--line);background:var(--bg);color:var(--fg)"><button class="btn primary" style="height:44px">Add</button></form>` : ""}`;
+      }
+      if (t.kind === "poll") return pollHTML(t, canRespond);
+      if (t.kind === "link") return `${d.author ? `<div style="font-weight:600">${esc(d.author)}</div>` : ""}${d.text ? `<p style="font-size:16px;line-height:1.55;margin:0">${esc(d.text)}</p>` : ""}${d.title && !d.text ? `<p style="font-size:16px;margin:0">${esc(d.title)}</p>` : ""}${d.description ? `<p class="mut" style="margin:0">${esc(d.description)}</p>` : ""}<a class="btn primary" href="${esc(d.url)}" target="_blank" rel="noopener noreferrer" style="align-self:flex-start;height:42px">Open ${esc(d.site || hostOf(d.url))} ${I.open}</a>`;
+      return "";
+    };
+    const bindNative = (root) => {
+      const act = async (action) => { try { await api(`/ui/b/${C.boardId}/t/${C.tackId}/action`, { method: "POST", body: action }); await refresh(); } catch (e) { toast(e.message); } };
+      root.querySelectorAll("[data-toggle]").forEach((b) => (b.onclick = () => act({ op: "toggle", id: b.dataset.toggle })));
+      root.querySelectorAll("[data-vote]").forEach((b) => (b.onclick = () => act({ op: "vote", option: Number(b.dataset.vote) }).then(() => toast("Vote sent"))));
+      const f = root.querySelector("#addItem");
+      if (f) f.onsubmit = (e) => { e.preventDefault(); const v = f.text.value.trim(); if (v) act({ op: "add", text: v }); };
+    };
+    const renderPanel = () => {
+      const panel = document.getElementById("panel");
+      if (!panel) return;
+      const t = cur.tack;
+      const tabs = [["responses", "Responses"], ...(t.versions ? [["versions", "Versions"]] : [])];
+      let body = "";
+      if (tab === "responses") {
+        body = cur.responses.length ? cur.responses.map(responseHTML).join("") : `<p class="mut" style="font-size:13px;margin:0">${cur.me.can_respond ? "When you press a button or send something on this tack, it shows up here, along with whether your agent got it and what it did." : "Nothing sent yet."}</p>`;
+        if (C.owner && cur.responses.some((r) => !r.picked_up_at)) body += `<button class="btn" id="remind" style="align-self:flex-start">Remind your agent</button>`;
+      } else {
+        body = (t.versions || []).map((v) => `<div class="ver${v.version === t.version ? " on" : ""}"><span>v${v.version}${v.note ? " · " + esc(v.note) : ""}</span><span class="mut">${ago(v.created_at)}</span></div>`).join("");
+      }
+      panel.innerHTML = `<div class="tabs" role="tablist">${tabs.map(([k, l]) => `<button class="tab" role="tab" data-tab="${k}" aria-selected="${tab === k}">${l}</button>`).join("")}</div>
+        ${t.card && t.card.ask ? `<div class="native"><b style="font-weight:500">${esc(t.card.ask)}</b></div>` : ""}
+        <div style="display:flex;flex-direction:column;gap:6px">${body}</div>`;
+      panel.querySelectorAll("[data-tab]").forEach((b) => (b.onclick = () => { tab = b.dataset.tab; renderPanel(); }));
+      const rm = panel.querySelector("#remind");
+      if (rm) rm.onclick = async () => { await api(`/ui/b/${C.boardId}/remind`, { method: "POST" }); toast("Your agent will be reminded"); };
+    };
+    const describe = (r) => {
+      const d = r.data;
+      if (d && typeof d === "object") {
+        const v = d.label ?? d.choice ?? d.option ?? d.text ?? d.comment ?? d.value;
+        if (v !== undefined && typeof v !== "object") return `${esc(r.type)}: ${esc(String(v))}`;
+        const keys = Object.keys(d);
+        if (keys.length) return `${esc(r.type)} · ${esc(keys.slice(0, 3).map((k) => k + " " + JSON.stringify(d[k])).join(", ").slice(0, 120))}`;
+      }
+      return esc(r.type);
+    };
+    const responseHTML = (r) => {
+      const steps = [`<div class="step"><span class="dot">${I.check}</span><div><b style="font-weight:500">${esc(r.from)} sent ${describe(r)}</b><div class="mut" style="font-size:12px">${ago(r.created_at)}</div></div></div>`];
+      if (r.picked_up_at) {
+        steps.push(`<div class="step"><span class="dot">${I.check}</span><div><b style="font-weight:500">${esc(r.picked_up_by || "Your agent")} got it</b><div class="mut" style="font-size:12px">${ago(r.picked_up_at)}${r.delivery_note === "webhook" ? " · woken by webhook" : ""}</div></div></div>`);
+      } else {
+        const notes = {
+          waiting: ["wait", "Waking your agent", true], sending: ["wait", "Waking your agent", true],
+          webhook: ["wait", "Your agent was woken. Waiting for it to read this", true],
+          checkin: ["wait", "Waiting for your agent to check in", false],
+          manual: ["wait", "Tell your agent to check Tack", false],
+          retrying: ["bad", "Couldn't reach your agent yet. Trying again", false],
+          failed: ["bad", "Couldn't reach your agent", false],
+        };
+        const [cls, text, dots] = notes[r.delivery_note] || notes.checkin;
+        steps.push(`<div class="step"><span class="dot ${cls}"></span><div class="mut">${dots ? '<span class="dots" style="margin-right:6px"><i></i><i></i><i></i></span>' : ""}${text}</div></div>`);
+      }
+      if (r.reply) steps.push(`<div class="step"><span class="dot">${I.check}</span><div><b style="font-weight:500">${esc(r.picked_up_by || "Your agent")} replied</b><div class="reply">${esc(r.reply)}</div></div></div>`);
+      return `<div class="resp">${steps.join("")}</div>`;
+    };
+
+    // The bridge between the sandboxed tack and Tack.
+    window.addEventListener("message", async (e) => {
+      if (!frame || frame === "native" || e.source !== frame.contentWindow) return;
+      const m = e.data;
+      if (!m || m.__tack !== 1) return;
+      const post = (msg) => frame.contentWindow && frame.contentWindow.postMessage({ __tack: 1, ...msg }, "*");
+      if (m.op === "hello") {
+        let state = {};
+        try { state = (await api(`/ui/b/${C.boardId}/t/${C.tackId}/state`)).state; } catch {}
+        post({ event: "init", viewer: C.viewer, interactive: cur.me.can_respond, tack: { id: cur.tack.id, title: cur.tack.title, version: cur.tack.version }, state });
+        return;
+      }
+      const reply = (result, error) => post({ reply: m.id, result, error });
+      try {
+        if (m.op === "send") {
+          if (!cur.me.can_respond) throw new Error("This link is view-only");
+          await api(`/ui/b/${C.boardId}/t/${C.tackId}/respond`, { method: "POST", body: { type: m.args.type, data: m.args.data } });
+          reply(true);
+          tab = "responses";
+          refresh();
+        } else if (m.op === "state.get") {
+          reply((await api(`/ui/b/${C.boardId}/t/${C.tackId}/state`)).state);
+        } else if (m.op === "state.set") {
+          if (!cur.me.can_respond) throw new Error("This link is view-only");
+          reply((await api(`/ui/b/${C.boardId}/t/${C.tackId}/state`, { method: "PUT", body: m.args.patch || {} })).state);
+        } else if (m.op === "toast") { toast(m.args.text); reply(true); }
+        else reply(null, "Unknown request");
+      } catch (err) { reply(null, err.message); }
+    });
+
+    const refresh = async () => {
+      const before = version;
+      if (!(await load())) return;
+      if (cur.tack.version !== before) {
+        if (frame && frame !== "native" && cur.content_url) {
+          version = cur.tack.version;
+          frame.src = cur.content_url;
+          toast("Updated to v" + version);
+          render(false);
+        } else render(true);
+      } else if (frame === "native") render(true);
+      else render(false);
+    };
+    if (!(await load())) return;
+    render(true);
+    const debounced = debounce(refresh, 200);
+    live((m) => {
+      if (m.t === "gone") { app.innerHTML = `<div class="signin"><div>${I.pin}<h1>This board was deleted</h1></div></div>`; return; }
+      if (m.t === "presence") { cur.presence = m.presence; const w = document.querySelector(".who"); if (w) w.innerHTML = presenceHTML(m.presence); return; }
+      if (m.t === "state" && m.tack_id === C.tackId && frame && frame !== "native") { frame.contentWindow.postMessage({ __tack: 1, event: "state", state: m.state }, "*"); return; }
+      if (m.t === "changed" && (!m.tack_id || m.tack_id === C.tackId)) debounced();
+    });
+  }
+
+  // ---- home ------------------------------------------------------------------------------
+  async function homePage() {
+    const render = async () => {
+      let data;
+      try { data = await api("/ui/home"); } catch (e) { toast(e.message); return; }
+      const needs = data.boards.filter((b) => b.needs_you > 0);
+      const expiring = data.boards.filter((b) => b.expires_at).sort((a, b) => a.expires_at - b.expires_at);
+      const cover = (b) => {
+        const items = JSON.parse(b.cover_json || "[]").slice(0, 5);
+        if (!items.length) return `<div class="cover" aria-hidden="true"><div class="tile" style="grid-column:span 3;grid-row:span 2;display:grid;place-items:center">Empty</div></div>`;
+        return `<div class="cover" aria-hidden="true">${items.map((it, i) => `<div class="tile${i % 3 === 0 ? " ink" : ""}"${i === 0 && items.length < 5 ? ' style="grid-row:span 2"' : ""}>${esc(it.title)}</div>`).join("")}</div>`;
+      };
+      app.innerHTML = `<div class="main">
+        <header class="top"><a class="crumb brand" href="/" style="color:var(--fg);font-size:15px">${I.pin}<b>Tack</b></a>
+          <a class="btn" href="/settings">Settings</a><button class="btn primary" id="newBoard">${I.plus}New board</button></header>
+        <div class="page">
+          ${needs.length ? `<section class="sec" aria-label="Needs you"><h2>Needs you <span>${needs.reduce((a, b) => a + b.needs_you, 0)}</span></h2>
+            <div class="grid" style="grid-template-columns:repeat(auto-fit,minmax(min(100%,320px),1fr))">${needs.map((b) => `<a class="need" href="/b/${b.id}"><span class="chip inv">${b.needs_you}</span><div style="flex:1;min-width:0"><div style="font-weight:500">${esc(b.title)}</div><div class="mut" style="font-size:12.5px">${plural(b.needs_you, "tack needs", "tacks need")} you</div></div></a>`).join("")}</div></section>` : ""}
+          <section class="sec" aria-label="Boards"><h2>Boards <span>${data.boards.length}</span></h2>
+            ${data.boards.length ? `<div class="boards">${data.boards.map((b) => `<a class="bcard" href="/b/${b.id}">${cover(b)}<div><div style="display:flex;justify-content:space-between;gap:8px;align-items:center"><span style="font-weight:500;font-size:15px">${esc(b.title)}</span>${b.needs_you ? `<span class="chip inv">${b.needs_you}</span>` : b.working ? `<span class="dots" title="${esc(b.working)}"><i></i><i></i><i></i></span>` : ""}</div><div class="mut" style="font-size:12.5px">${b.working ? esc(b.working) : `${plural(b.tack_count, "tack", "tacks")}${b.shared ? " · shared" : ""} · ${ago(b.updated_at)}`}</div></div></a>`).join("")}</div>`
+              : `<div class="empty">${I.pin}<h2>Your boards will show up here</h2><p>Ask your agent to make you something, like “compare these three laptops on Tack” or “tack a packing list for my trip”.</p></div>`}
+          </section>
+          ${expiring.length ? `<section class="sec" aria-label="Expiring soon"><h2>Expiring soon</h2>${expiring.map((b) => `<div class="row" style="background:none;padding:10px 0;border-radius:0;box-shadow:inset 0 -1px 0 var(--line)"><a href="/b/${b.id}">${esc(b.title)}</a><span class="mut">${until(b.expires_at)}</span></div>`).join("")}</section>` : ""}
+        </div></div>`;
+      bindSidebar();
+    };
+    await render();
+    setInterval(() => { if (!document.hidden) render(); }, 20000);
+  }
+
+  // ---- settings ------------------------------------------------------------------------------
+  async function settingsPage() {
+    let newKey = null;
+    const wake = {
+      webhook: ["Webhook", "A webhook is a small message Tack sends to your agent the moment you respond, so it can act right away instead of waiting for you to ask."],
+      email: ["Email", "Tack emails your agent's inbox when you respond, which starts it working."],
+      checkin: ["Checks in", "This agent looks for new responses on its own schedule. Anything you send waits until then."],
+      none: ["Doesn't wake up", "Tell the agent in chat when you've responded on a tack."],
+    };
+    const render = async () => {
+      const [{ agents, origin }, { shares }, home] = await Promise.all([api("/ui/agents"), api("/ui/shares"), api("/ui/home")]);
+      const boardTitle = (id) => (home.boards.find((b) => b.id === id) || {}).title || "A board";
+      app.innerHTML = `<div class="main">
+        <header class="top"><a class="btn ghost" href="/">${I.back}<span>Boards</span></a><div class="crumb"><b>Settings</b></div></header>
+        <div class="page" style="max-width:880px">
+          <div><h1>Agents</h1><p class="mut" style="margin:4px 0 0">The assistants that can tack things to your boards, and how Tack lets each one know when you respond.</p></div>
+          ${agents.map((a) => `<section class="agent" aria-label="${esc(a.name)}">
+            <div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap"><span class="av" style="border-radius:10px;width:36px;height:36px;box-shadow:none">${esc(initial(a.name))}</span>
+              <div style="flex:1;min-width:0"><div style="font-weight:600;font-size:15px">${esc(a.name)}</div><div class="mut" style="font-size:12.5px">Connected ${ago(a.created_at)}${a.last_seen_at ? " · last active " + ago(a.last_seen_at) : ""}</div></div>
+              <span class="chip">${esc((wake[a.wake_method] || wake.checkin)[0])}</span>
+              ${a.id !== "primary" ? `<button class="btn" data-del="${a.id}">Disconnect</button>` : ""}</div>
+            <div class="facts">
+              <div class="fact"><span class="k">How it connects</span><span class="v">${a.connects_via === "api" ? "Web API" : "MCP connector"}</span><span class="d">${a.id === "primary" ? "The agent that installed Tack. It uses the install key." : "It has its own key, which you can revoke here."}</span></div>
+              <div class="fact"><span class="k">How it wakes up</span><span class="v">${esc((wake[a.wake_method] || wake.checkin)[0])}</span><span class="d">${esc((wake[a.wake_method] || wake.checkin)[1])}</span></div>
+              ${a.wake_url ? `<div class="fact"><span class="k">Webhook address</span><span class="v mono" style="font-size:12px;word-break:break-all">${esc(a.wake_url.replace(/(\/\/[^/]+\/).{0,}(.{8})$/, "$1…$2"))}</span><span class="d">Signed with a secret only Tack and your agent know.</span></div>` : ""}
+            </div></section>`).join("")}
+          <section style="border-radius:16px;background:var(--soft);padding:18px;display:flex;flex-direction:column;gap:10px" aria-label="Connect another agent">
+            <h2 style="margin:0;font-size:15px">Connect another agent</h2>
+            ${newKey ? `<p class="mut" style="margin:0;font-size:13.5px">Paste this into your agent. The key is shown once.</p>
+              <div class="linkbox" style="background:var(--bg);align-items:flex-start"><span style="white-space:pre-wrap;word-break:break-all">${esc(newKey.prompt)}</span><button class="btn primary" id="copyPrompt">Copy</button></div>`
+              : `<p class="mut" style="margin:0;font-size:13.5px">Give it a name, then paste the prompt into any assistant. It sets itself up.</p>
+              <form id="newAgent" style="display:flex;gap:8px;flex-wrap:wrap"><input name="name" placeholder="Muse" aria-label="Agent name" style="flex:1 1 200px;font:inherit;padding:9px 11px;border-radius:10px;border:1px solid var(--line);background:var(--bg);color:var(--fg)"><button class="btn primary">Create key</button></form>`}
+          </section>
+          <div><h1 style="font-size:20px">Share links</h1><p class="mut" style="margin:4px 0 0">Every link that's still open.</p></div>
+          <div class="links">${shares.length ? shares.map((l) => `<div class="l"><div style="flex:1;min-width:0"><div style="font-weight:500">${esc(l.label || boardTitle(l.board_id))}</div><div class="mut" style="font-size:12px">${esc(boardTitle(l.board_id))} · ${l.tack_id ? "one tack" : "whole board"} · ${l.access === "respond" ? "can respond" : "view only"} · ${l.expires_at ? "ends " + until(l.expires_at) : "never expires"} · ${l.last_opened_at ? "opened " + ago(l.last_opened_at) : "not opened yet"}</div></div><button class="linkbtn" data-revoke="${l.id}">Revoke</button></div>`).join("") : `<p class="mut" style="font-size:13px">No open links.</p>`}</div>
+          <div><h1 style="font-size:20px">This Tack</h1><p class="mut mono" style="margin:6px 0 0;font-size:12.5px">${esc(origin)}</p></div>
+          <form method="post" action="/auth/sign-out"><button class="btn">Sign out</button></form>
+        </div></div>`;
+      app.querySelectorAll("[data-del]").forEach((b) => (b.onclick = async () => { if (b.dataset.sure) { await api(`/ui/agents/${b.dataset.del}`, { method: "DELETE" }); render(); } else { b.dataset.sure = "1"; b.textContent = "Press again to disconnect"; } }));
+      app.querySelectorAll("[data-revoke]").forEach((b) => (b.onclick = async () => { await api(`/ui/shares/${b.dataset.revoke}`, { method: "DELETE" }); toast("Link revoked"); render(); }));
+      const f = document.getElementById("newAgent");
+      if (f) f.onsubmit = async (e) => { e.preventDefault(); newKey = await api("/ui/agents", { method: "POST", body: { name: f.name.value.trim() || "New agent" } }); render(); };
+      const cp = document.getElementById("copyPrompt");
+      if (cp) cp.onclick = async () => { try { await navigator.clipboard.writeText(newKey.prompt); toast("Copied"); } catch { toast("Select the text to copy it"); } };
+    };
+    await render();
+  }
+
+  const pages = { board: boardPage, tack: tackPage, home: homePage, settings: settingsPage };
+  (pages[C.page] || (() => {}))();
+})();
