@@ -166,8 +166,10 @@ async function uiApi(request: Request, env: Env, url: URL): Promise<Response> {
     return json({ boards, shares });
   }
   if (path === "/ui/boards" && method === "POST" && owner) {
-    const body = await request.json() as { title?: string };
-    const result = await runOp("create_board", { title: body.title || "New board" }, { env, actor: ownerActor(), origin: url.origin });
+    const body = await request.json() as { title?: string; description?: string };
+    const title = String(body.title ?? "").trim() || "New board";
+    const description = String(body.description ?? "").trim() || undefined;
+    const result = await runOp("create_board", { title, description }, { env, actor: ownerActor(), origin: url.origin });
     return json(result);
   }
   if (path === "/ui/agents" && owner) {

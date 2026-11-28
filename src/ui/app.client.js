@@ -75,6 +75,7 @@
     trash: '<svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3"></path></svg>',
     pencil: '<svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20h4L19 9l-4-4L4 16v4z"></path><path d="M13.5 6.5l4 4"></path></svg>',
     open: '<svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M14 4h6v6M20 4l-9 9M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5"></path></svg>',
+    x: '<svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"></path></svg>',
   };
   const KIND = {
     page: ["Page", '<rect x="4" y="4" width="16" height="16" rx="3"></rect><path d="M8 9h8M8 13h8M8 17h5"></path>'],
@@ -131,9 +132,7 @@
 
   function bindSidebar() {
     const nb = document.getElementById("newBoard");
-    if (nb) nb.onclick = async () => {
-      try { const b = await api("/ui/boards", { method: "POST", body: { title: "New board" } }); location.href = `/b/${b.id}`; } catch (e) { toast(e.message); }
-    };
+    if (nb) nb.onclick = () => boardSheet(null);
   }
 
   function presenceHTML(p) {
@@ -144,34 +143,70 @@
     return out.join("");
   }
 
+  // ---- sheets ---------------------------------------------------------------------
+  // A sheet is a dialog: a popover on desktop (centered when `center`), a bottom sheet on phones.
+  // Escape, a [data-close] button or a tap outside closes it, and focus goes back where it was.
+  function openSheet({ center = false } = {}) {
+    const scrim = document.createElement("div");
+    scrim.className = "scrim" + (center ? " center" : "");
+    const back = document.activeElement;
+    const onKey = (e) => { if (e.key === "Escape") close(); };
+    const close = () => { scrim.remove(); document.removeEventListener("keydown", onKey); if (back && document.body.contains(back)) back.focus(); };
+    scrim.addEventListener("click", (e) => { if (e.target === scrim || e.target.closest("[data-close]")) close(); });
+    document.addEventListener("keydown", onKey);
+    document.body.appendChild(scrim);
+    return { scrim, close };
+  }
+  const sheetHead = (title, sub) => `<div class="sheethead"><div><h2>${esc(title)}</h2>${sub ? `<p class="mut">${sub}</p>` : ""}</div><button type="button" class="btn ghost icon" data-close aria-label="Close">${I.x}</button></div>`;
+
+  // Makes a board, or edits one's name and description.
+  function boardSheet(board, onSaved) {
+    const { scrim, close } = openSheet({ center: true });
+    scrim.innerHTML = `<form class="sheet" role="dialog" aria-label="${board ? "Edit board" : "New board"}">
+      ${sheetHead(board ? "Edit board" : "New board")}
+      <div><label class="lbl" for="boardName">Name</label><input class="field" id="boardName" maxlength="120" placeholder="Lisbon trip" autocomplete="off" value="${esc(board ? board.title : "")}"></div>
+      <div><label class="lbl" for="boardDesc">Description <span>(optional)</span></label><input class="field" id="boardDesc" maxlength="400" placeholder="What it's for, in a line" autocomplete="off" value="${esc((board && board.description) || "")}"></div>
+      <div class="sheetfoot"><button type="button" class="btn" data-close>Cancel</button><button class="btn primary" type="submit">${board ? "Save" : "Create board"}</button></div>
+    </form>`;
+    const name = scrim.querySelector("#boardName"), desc = scrim.querySelector("#boardDesc"), submit = scrim.querySelector("[type=submit]");
+    name.focus();
+    scrim.querySelector("form").onsubmit = async (e) => {
+      e.preventDefault();
+      const title = name.value.trim(), description = desc.value.trim();
+      if (!title) { toast("Give the board a name"); name.focus(); return; }
+      submit.disabled = true;
+      try {
+        if (!board) { location.href = `/b/${(await api("/ui/boards", { method: "POST", body: { title, description } })).id}`; return; }
+        await api(`/ui/b/${board.id}`, { method: "PATCH", body: { title, description: description || null } });
+        close(); toast("Saved"); if (onSaved) onSaved();
+      } catch (err) { submit.disabled = false; toast(err.message); }
+    };
+  }
+
   // ---- share sheet --------------------------------------------------------------
   function openShare(opts) {
-    const state = { what: opts.tackId ? "tack" : "board", access: "respond", exp: "168" };
-    const scrim = document.createElement("div");
-    scrim.className = "scrim";
-    document.body.appendChild(scrim);
-    const close = () => scrim.remove();
-    scrim.addEventListener("click", (e) => { if (e.target === scrim) close(); });
-    document.addEventListener("keydown", function k(e) { if (e.key === "Escape") { close(); document.removeEventListener("keydown", k); } });
+    const state = { what: opts.tackId ? "tack" : "board", access: "respond", exp: "168", label: "" };
+    const { scrim } = openSheet();
     const seg = (key, items) => `<div class="seg" style="grid-template-columns:repeat(${items.length},minmax(0,1fr))">${items.map(([v, l]) => `<button data-k="${key}" data-v="${v}" aria-pressed="${state[key] === v}">${l}</button>`).join("")}</div>`;
     const hints = { "24": "Good for a quick look.", "168": "Long enough for a trip or a project week.", "720": "For something people will come back to.", never: "Stays open until you revoke it. It's always listed below." };
     let link = null, links = [];
     const render = () => {
       scrim.innerHTML = `<div class="sheet" role="dialog" aria-label="Share">
-        <div><h2>Share</h2><p class="mut" style="margin:2px 0 0;font-size:13px">Anyone with the link can open it. No account needed.</p></div>
+        ${sheetHead("Share", "Anyone with the link can open it. No account needed.")}
         ${opts.tackId ? `<div><p class="lbl">What</p>${seg("what", [["board", "Whole board"], ["tack", "Just this tack"]])}</div>` : ""}
         <div><p class="lbl">They can</p>${seg("access", [["view", "View"], ["respond", "View and respond"]])}</div>
         <div><p class="lbl">Link stops working</p>${seg("exp", [["24", "1 day"], ["168", "7 days"], ["720", "30 days"], ["never", "Never"]])}
           <p class="mut" style="margin:6px 0 0;font-size:12.5px">${hints[state.exp]}</p></div>
-        <div><label class="lbl" for="shareLabel">Who it's for (optional)</label><input id="shareLabel" placeholder="Sam" style="width:100%;font:inherit;padding:9px 11px;border-radius:10px;border:1px solid var(--line);background:var(--bg);color:var(--fg)"></div>
+        <div><label class="lbl" for="shareLabel">Who it's for (optional)</label><input class="field" id="shareLabel" placeholder="Sam" maxlength="60" autocomplete="off" value="${esc(state.label)}"></div>
         ${link ? `<div class="linkbox"><span>${esc(link)}</span><button class="btn" id="copyLink">Copy</button></div>` : `<button class="btn primary" id="makeLink" style="height:42px">Create link</button>`}
         <div class="links"><p class="lbl" style="margin:0">Active links</p>${links.length ? links.map((l) => `<div class="l"><div style="flex:1;min-width:0"><div style="font-weight:500">${esc(l.label || (l.tack_id ? "One tack" : "Whole board"))}</div><div class="mut" style="font-size:12px">${l.tack_id ? "One tack" : "Whole board"} · ${l.access === "respond" ? "can respond" : "view only"} · ${l.expires_at ? "ends " + until(l.expires_at) : "never expires"} · ${l.last_opened_at ? "opened " + ago(l.last_opened_at) : "not opened yet"}</div></div><button class="linkbtn" data-revoke="${l.id}">Revoke</button></div>`).join("") : `<p class="mut" style="font-size:13px;margin:6px 0 0">No links yet.</p>`}</div>
       </div>`;
       scrim.querySelectorAll(".seg button").forEach((b) => (b.onclick = () => { state[b.dataset.k] = b.dataset.v; link = null; render(); }));
+      scrim.querySelector("#shareLabel").oninput = (e) => { state.label = e.target.value; };
       const mk = scrim.querySelector("#makeLink");
       if (mk) mk.onclick = async () => {
         try {
-          const s = await api("/ui/shares", { method: "POST", body: { board_id: C.boardId, tack_id: state.what === "tack" ? opts.tackId : null, access: state.access, expires_in_hours: state.exp === "never" ? null : Number(state.exp), label: scrim.querySelector("#shareLabel").value.trim() || null } });
+          const s = await api("/ui/shares", { method: "POST", body: { board_id: C.boardId, tack_id: state.what === "tack" ? opts.tackId : null, access: state.access, expires_in_hours: state.exp === "never" ? null : Number(state.exp), label: state.label.trim() || null } });
           link = s.url;
           try { await navigator.clipboard.writeText(link); toast("Link copied"); } catch {}
           await loadLinks(); render();
@@ -263,9 +298,9 @@
 
   // ---- board page ------------------------------------------------------------------
   async function boardPage() {
-    let snap, side = await sidebar(C.boardId), activityOpen = (() => { try { const v = localStorage.getItem("tack:activity"); if (v) return v === "1"; } catch {} return matchMedia("(min-width: 1101px)").matches; })();
+    let snap, side = "", activityOpen = (() => { try { const v = localStorage.getItem("tack:activity"); if (v) return v === "1"; } catch {} return matchMedia("(min-width: 1101px)").matches; })();
     const load = async () => {
-      try { snap = await api(`/ui/b/${C.boardId}`); }
+      try { [snap, side] = await Promise.all([api(`/ui/b/${C.boardId}`), sidebar(C.boardId)]); }
       catch (e) { app.innerHTML = `<div class="signin"><div>${I.pin}<h1>Board not found</h1><p>${esc(e.message)}</p></div></div>`; return; }
       render();
     };
@@ -292,7 +327,7 @@
         </header>
         <div class="boardwrap">
           <div class="boardbody">
-            <div class="bhead"><div class="titlerow"><h1 id="btitle">${esc(b.title)}</h1>${C.owner ? `<button class="btn ghost icon" id="renameBoard" aria-label="Rename board" title="Rename board">${I.pencil}</button><button class="btn ghost icon" id="deleteBoard" aria-label="Delete board" title="Delete board">${I.trash}</button>` : ""}</div>${b.description ? `<p>${esc(b.description)}</p>` : ""}
+            <div class="bhead"><div class="titlerow"><h1 id="btitle">${esc(b.title)}</h1>${C.owner ? `<button class="btn ghost icon" id="editBoard" aria-label="Edit board" title="Edit board">${I.pencil}</button><button class="btn ghost icon" id="deleteBoard" aria-label="Delete board" title="Delete board">${I.trash}</button>` : ""}</div>${b.description ? `<p>${esc(b.description)}</p>` : ""}
               ${working ? `<div class="status" style="margin-top:10px"><span class="dots"><i></i><i></i><i></i></span>${esc(working.name)} is working on this board</div>` : ""}</div>
             ${asks.length ? `<section class="sec" aria-label="Needs you"><h2>Needs you <span>${asks.length}</span></h2><div class="grid">${asks.map((t) => cardHTML(t, canRespond)).join("")}</div></section>` : ""}
             ${sections.map((s) => block(s, rest.filter((t) => t.section === s))).join("")}
@@ -320,8 +355,8 @@
         }
         try { await api(`/ui/b/${C.boardId}`, { method: "DELETE" }); location.href = "/"; } catch (e) { toast(e.message); }
       };
-      const rb = document.getElementById("renameBoard");
-      if (rb) rb.onclick = () => inlineRename(document.getElementById("btitle"), b.title, (title) => api(`/ui/b/${C.boardId}`, { method: "PATCH", body: { title } }), render);
+      const eb = document.getElementById("editBoard");
+      if (eb) eb.onclick = () => boardSheet(b, load);
       const sb = document.getElementById("shareBtn");
       if (sb) sb.onclick = () => openShare({});
     };
@@ -398,7 +433,7 @@
       if (t.kind === "checklist") {
         const items = (t.state && t.state.items) || [];
         return `${items.map((i) => `<button class="check${i.done ? " done" : ""}" data-toggle="${esc(i.id)}" ${canRespond ? "" : "disabled"} style="font-size:15px;min-height:44px"><span class="box"></span><span class="t">${esc(i.text)}</span>${i.done && i.by ? `<span class="mut" style="margin-left:auto;font-size:12px">${esc(i.by)}</span>` : ""}</button>`).join("")}
-          ${canRespond ? `<form id="addItem" style="display:flex;gap:8px;margin-top:6px"><input name="text" placeholder="Add an item" aria-label="Add an item" style="flex:1;font:inherit;padding:10px 12px;border-radius:10px;border:1px solid var(--line);background:var(--bg);color:var(--fg)"><button class="btn primary" style="height:44px">Add</button></form>` : ""}`;
+          ${canRespond ? `<form id="addItem" style="display:flex;gap:8px;margin-top:6px"><input class="field" name="text" placeholder="Add an item" aria-label="Add an item" maxlength="200" autocomplete="off" style="flex:1;width:auto"><button class="btn primary" style="height:44px">Add</button></form>` : ""}`;
       }
       if (t.kind === "poll") return pollHTML(t, canRespond);
       if (t.kind === "link") return `${d.author ? `<div style="font-weight:600">${esc(d.author)}</div>` : ""}${d.text ? `<p style="font-size:16px;line-height:1.55;margin:0">${esc(d.text)}</p>` : ""}${d.title && !d.text ? `<p style="font-size:16px;margin:0">${esc(d.title)}</p>` : ""}${d.description ? `<p class="mut" style="margin:0">${esc(d.description)}</p>` : ""}<a class="btn primary" href="${esc(d.url)}" target="_blank" rel="noopener noreferrer" style="align-self:flex-start;height:42px">Open ${esc(d.site || hostOf(d.url))} ${I.open}</a>`;
@@ -538,7 +573,7 @@
           </section>
           ${expiring.length ? `<section class="sec" aria-label="Expiring soon"><h2>Expiring soon</h2>${expiring.map((b) => `<div class="row" style="background:none;padding:10px 0;border-radius:0;box-shadow:inset 0 -1px 0 var(--line)"><a href="/b/${b.id}">${esc(b.title)}</a><span class="mut">${until(b.expires_at)}</span></div>`).join("")}</section>` : ""}
         </div></div>`;
-      bindSidebar();
+      document.getElementById("newBoard").onclick = () => boardSheet(null);
     };
     await render();
     setInterval(() => { if (!document.hidden) render(); }, 20000);
@@ -576,7 +611,7 @@
             ${newKey ? `<p class="mut" style="margin:0;font-size:13.5px">Paste this into your agent. The key is shown once.</p>
               <div class="linkbox" style="background:var(--bg);align-items:flex-start"><span style="white-space:pre-wrap;word-break:break-all">${esc(newKey.prompt)}</span><button class="btn primary" id="copyPrompt">Copy</button></div>`
               : `<p class="mut" style="margin:0;font-size:13.5px">Give it a name, then paste the prompt into any assistant. It sets itself up.</p>
-              <form id="newAgent" style="display:flex;gap:8px;flex-wrap:wrap"><input name="name" placeholder="Muse" aria-label="Agent name" style="flex:1 1 200px;font:inherit;padding:9px 11px;border-radius:10px;border:1px solid var(--line);background:var(--bg);color:var(--fg)"><button class="btn primary">Create key</button></form>`}
+              <form id="newAgent" style="display:flex;gap:8px;flex-wrap:wrap"><input class="field" name="name" placeholder="Muse" aria-label="Agent name" maxlength="60" autocomplete="off" style="flex:1 1 200px;width:auto;background:var(--bg)"><button class="btn primary">Create key</button></form>`}
           </section>
           <div><h1 style="font-size:20px">Share links</h1><p class="mut" style="margin:4px 0 0">Every link that's still open.</p></div>
           <div class="links">${shares.length ? shares.map((l) => `<div class="l"><div style="flex:1;min-width:0"><div style="font-weight:500">${esc(l.label || boardTitle(l.board_id))}</div><div class="mut" style="font-size:12px">${esc(boardTitle(l.board_id))} · ${l.tack_id ? "one tack" : "whole board"} · ${l.access === "respond" ? "can respond" : "view only"} · ${l.expires_at ? "ends " + until(l.expires_at) : "never expires"} · ${l.last_opened_at ? "opened " + ago(l.last_opened_at) : "not opened yet"}</div></div><button class="linkbtn" data-revoke="${l.id}">Revoke</button></div>`).join("") : `<p class="mut" style="font-size:13px">No open links.</p>`}</div>

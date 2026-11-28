@@ -152,7 +152,18 @@ button { font: inherit; color: inherit; }
 .links .l { display: flex; align-items: center; gap: 10px; padding: 10px 0; font-size: 13px; }
 .links .l + .l { box-shadow: inset 0 1px 0 var(--line); }
 .linkbtn { border: 0; background: none; text-decoration: underline; text-underline-offset: 3px; cursor: pointer; font-size: 12.5px; font-weight: 500; min-height: 36px; padding: 0 4px; }
-@media (max-width: 600px) { .scrim { align-items: flex-end; padding: 0; } .sheet { width: 100%; border-radius: 20px 20px 0 0; } }
+.scrim.center { align-items: center; justify-content: center; }
+.sheethead { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; }
+.sheethead p { margin: 2px 0 0; font-size: 13px; }
+.sheethead .btn { margin: -6px -8px 0 0; color: var(--mut); }
+.sheet .lbl span { font-weight: 400; }
+.sheetfoot { display: flex; justify-content: flex-end; gap: 8px; margin-top: 2px; }
+.field { display: block; width: 100%; min-width: 0; min-height: 40px; font: inherit; font-size: 14px; padding: 8px 11px; border-radius: 10px; border: 1px solid var(--line); background: var(--bg); color: var(--fg); }
+.field:focus { outline: 2px solid var(--sig); outline-offset: -1px; }
+select.field { appearance: none; cursor: pointer; padding-right: 34px;
+  background: linear-gradient(45deg, transparent 50%, var(--mut) 50%) right 17px center / 5px 5px no-repeat, linear-gradient(135deg, var(--mut) 50%, transparent 50%) right 12px center / 5px 5px no-repeat, var(--bg); }
+@media (pointer: coarse) { .field, .paste input { font-size: 16px; min-height: 44px; } }
+@media (max-width: 600px) { .scrim, .scrim.center { align-items: flex-end; padding: 0; } .sheet { width: 100%; border-radius: 20px 20px 0 0; padding-bottom: max(18px, env(safe-area-inset-bottom)); } }
 
 /* home and settings */
 .page { max-width: 1120px; margin: 0 auto; padding: 32px 24px 80px; width: 100%; display: flex; flex-direction: column; gap: 34px; }
