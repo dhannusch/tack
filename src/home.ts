@@ -384,6 +384,16 @@ export class Home extends DurableObject<Env> {
     if (filter.id) this.sql.exec("UPDATE shares SET revoked_at = ? WHERE id = ?", now(), filter.id);
     else if (filter.tack_id) this.sql.exec("UPDATE shares SET revoked_at = ? WHERE tack_id = ? AND revoked_at IS NULL", now(), filter.tack_id);
     else if (filter.board_id) this.sql.exec("UPDATE shares SET revoked_at = ? WHERE board_id = ? AND revoked_at IS NULL", now(), filter.board_id);
+    this.refreshShared();
+  }
+
+  /** A tack moved to another board takes its own share links along. */
+  moveTackShares(tackId: string, boardId: string) {
+    this.sql.exec("UPDATE shares SET board_id = ? WHERE tack_id = ?", boardId, tackId);
+    this.refreshShared();
+  }
+
+  private refreshShared() {
     const live = this.all<{ board_id: string }>("SELECT DISTINCT board_id FROM shares WHERE revoked_at IS NULL AND (expires_at IS NULL OR expires_at > ?)", now());
     const set = new Set(live.map((r) => r.board_id));
     for (const b of this.all<{ id: string }>("SELECT id FROM boards")) this.sql.exec("UPDATE boards SET shared = ? WHERE id = ?", set.has(b.id) ? 1 : 0, b.id);

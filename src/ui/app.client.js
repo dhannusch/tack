@@ -18,13 +18,31 @@
     return data;
   };
   let toastTimer;
-  const toast = (text) => {
+  // A short message at the bottom. With an action, such as Undo, it stays longer and takes clicks.
+  const toast = (text, action) => {
     const el = document.getElementById("toast");
-    el.textContent = text;
+    el.replaceChildren(text);
+    el.classList.toggle("act", !!action);
+    if (action) {
+      const b = document.createElement("button");
+      b.type = "button"; b.textContent = action.label;
+      b.onclick = () => { el.classList.remove("show"); action.run(); };
+      el.append(b);
+    }
     el.classList.add("show");
     clearTimeout(toastTimer);
-    toastTimer = setTimeout(() => el.classList.remove("show"), 2200);
+    toastTimer = setTimeout(() => el.classList.remove("show"), action ? 8000 : 2200);
   };
+  const undoRemove = (text, u) => toast(text, { label: "Undo", run: async () => {
+    try { await api(`/ui/b/${u.board}/t/${u.tack}/restore`, { method: "POST" }); toast("Brought back"); } catch (e) { toast(e.message); }
+  } });
+  // A toast that waits for the next page, for actions that leave the page they happened on.
+  const flash = (text, undo) => { try { sessionStorage.setItem("tack:flash", JSON.stringify({ text, undo })); } catch {} };
+  (() => {
+    let f = null;
+    try { f = JSON.parse(sessionStorage.getItem("tack:flash") || "null"); sessionStorage.removeItem("tack:flash"); } catch {}
+    if (f) setTimeout(() => (f.undo ? undoRemove(f.text, f.undo) : toast(f.text)), 300);
+  })();
   // Swaps an element's text for an input. Enter or leaving the field saves; Escape cancels.
   const inlineRename = (el, current, save, redraw, max = 80) => {
     const input = document.createElement("input");
@@ -76,6 +94,8 @@
     pencil: '<svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20h4L19 9l-4-4L4 16v4z"></path><path d="M13.5 6.5l4 4"></path></svg>',
     open: '<svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M14 4h6v6M20 4l-9 9M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5"></path></svg>',
     x: '<svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"></path></svg>',
+    more: '<svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><circle cx="5.5" cy="12" r="1.4" fill="currentColor" stroke="none"></circle><circle cx="12" cy="12" r="1.4" fill="currentColor" stroke="none"></circle><circle cx="18.5" cy="12" r="1.4" fill="currentColor" stroke="none"></circle></svg>',
+    move: '<svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12h12M12 7l5 5-5 5M20 5v14"></path></svg>',
   };
   const KIND = {
     page: ["Page", '<rect x="4" y="4" width="16" height="16" rx="3"></rect><path d="M8 9h8M8 13h8M8 17h5"></path>'],
@@ -183,6 +203,122 @@
     };
   }
 
+  // ---- menus ---------------------------------------------------------------------
+  // A short list of actions under a button. Escape, a click elsewhere or picking one closes it.
+  let closeMenu = null;
+  function openMenu(btn, items) {
+    const wasOpen = closeMenu && closeMenu.btn === btn;
+    if (closeMenu) closeMenu();
+    if (wasOpen) return;
+    const m = document.createElement("div");
+    m.className = "menu"; m.setAttribute("role", "menu");
+    m.innerHTML = items.map((it, i) => it.href
+      ? `<a role="menuitem" href="${esc(it.href)}" target="_blank" rel="noopener" data-i="${i}">${it.icon}${esc(it.label)}</a>`
+      : `<button role="menuitem" type="button" data-i="${i}"${it.danger ? ' class="danger"' : ""}>${it.icon}${esc(it.label)}</button>`).join("");
+    document.body.appendChild(m);
+    const r = btn.getBoundingClientRect();
+    m.style.top = `${Math.min(r.bottom + 6, innerHeight - m.offsetHeight - 8)}px`;
+    m.style.right = `${Math.max(8, innerWidth - r.right)}px`;
+    const outside = (e) => { if (!m.contains(e.target) && !btn.contains(e.target)) close(); };
+    const key = (e) => {
+      const els = [...m.querySelectorAll("[role=menuitem]")], i = els.indexOf(document.activeElement);
+      if (e.key === "Escape") { e.stopPropagation(); close(); btn.focus(); }
+      else if (e.key === "ArrowDown" || e.key === "ArrowUp") { e.preventDefault(); els[(i + (e.key === "ArrowDown" ? 1 : els.length - 1)) % els.length].focus(); }
+      else if (e.key === "Tab") close();
+    };
+    const close = () => {
+      m.remove(); btn.setAttribute("aria-expanded", "false"); closeMenu = null;
+      document.removeEventListener("pointerdown", outside, true); document.removeEventListener("keydown", key, true);
+    };
+    close.btn = btn;
+    closeMenu = close;
+    m.onclick = (e) => { const el = e.target.closest("[data-i]"); if (!el) return; close(); const it = items[el.dataset.i]; if (it.run) it.run(); };
+    document.addEventListener("pointerdown", outside, true);
+    document.addEventListener("keydown", key, true);
+    btn.setAttribute("aria-expanded", "true");
+    m.querySelector("[role=menuitem]").focus({ preventScroll: true });
+  }
+
+  // The owner's actions on one tack, on its card and in the tack view.
+  const tackMenu = (boardId, tack, { contentUrl, onChange, onRemoved } = {}) => [
+    { label: "Rename", icon: I.pencil, run: () => renameTack(boardId, tack, onChange) },
+    { label: "Move", icon: I.move, run: () => moveTack(boardId, tack, onChange) },
+    ...(contentUrl ? [{ label: "Open on its own", icon: I.open, href: contentUrl }] : []),
+    { label: "Remove", icon: I.trash, danger: true, run: () => removeTack(boardId, tack, onRemoved) },
+  ];
+
+  function renameTack(boardId, tack, onDone) {
+    const { scrim, close } = openSheet({ center: true });
+    scrim.innerHTML = `<form class="sheet" role="dialog" aria-label="Rename tack">${sheetHead("Rename tack")}
+      <div><label class="lbl" for="tackName">Name</label><input class="field" id="tackName" maxlength="140" autocomplete="off" value="${esc(tack.title)}"></div>
+      <div class="sheetfoot"><button type="button" class="btn" data-close>Cancel</button><button class="btn primary" type="submit">Rename</button></div></form>`;
+    const input = scrim.querySelector("#tackName");
+    input.select();
+    scrim.querySelector("form").onsubmit = async (e) => {
+      e.preventDefault();
+      const title = input.value.trim();
+      if (!title) { toast("Give the tack a name"); input.focus(); return; }
+      if (title === tack.title) { close(); return; }
+      try { await api(`/ui/b/${boardId}/t/${tack.id}`, { method: "PATCH", body: { title } }); close(); toast("Renamed"); if (onDone) onDone({ board_id: boardId }); }
+      catch (err) { toast(err.message); }
+    };
+  }
+
+  // Another section of this board, or another board. Moving to another board keeps the tack's history.
+  function moveTack(boardId, tack, onDone) {
+    const { scrim, close } = openSheet({ center: true });
+    scrim.innerHTML = `<form class="sheet" role="dialog" aria-label="Move tack">${sheetHead("Move tack", esc(tack.title))}
+      <div><label class="lbl" for="moveBoard">Board</label><select class="field" id="moveBoard" disabled><option>Loading…</option></select></div>
+      <div><label class="lbl" for="moveSection">Section</label><select class="field" id="moveSection" disabled></select>
+        <input class="field" id="newSection" placeholder="Name the new section" aria-label="New section name" maxlength="60" autocomplete="off" hidden style="margin-top:8px"></div>
+      <div class="sheetfoot"><button type="button" class="btn" data-close>Cancel</button><button class="btn primary" type="submit" disabled>Move</button></div></form>`;
+    const boardSel = scrim.querySelector("#moveBoard"), secSel = scrim.querySelector("#moveSection"), newSec = scrim.querySelector("#newSection"), submit = scrim.querySelector("[type=submit]");
+    let boards = [];
+    const loadSections = async () => {
+      secSel.disabled = submit.disabled = true;
+      try {
+        const snap = await api(`/ui/b/${boardSel.value}`);
+        const sections = [...new Set([...(snap.board.sections || []), ...snap.tacks.map((t) => t.section).filter(Boolean)])];
+        const current = boardSel.value === boardId ? tack.section : null;
+        secSel.innerHTML = `<option value="">No section</option>${sections.map((x) => `<option${x === current ? " selected" : ""}>${esc(x)}</option>`).join("")}<option value="" data-new>New section…</option>`;
+        newSec.hidden = true;
+        secSel.disabled = submit.disabled = false;
+      } catch (err) { toast(err.message); }
+    };
+    boardSel.onchange = loadSections;
+    secSel.onchange = () => { newSec.hidden = !secSel.selectedOptions[0].hasAttribute("data-new"); if (!newSec.hidden) newSec.focus(); };
+    api("/ui/home").then(async (home) => {
+      boards = home.boards;
+      boardSel.innerHTML = boards.map((b) => `<option value="${esc(b.id)}"${b.id === boardId ? " selected" : ""}>${esc(b.title)}${b.id === boardId ? " (this board)" : ""}</option>`).join("");
+      boardSel.disabled = false;
+      await loadSections();
+      boardSel.focus();
+    }).catch((err) => toast(err.message));
+    scrim.querySelector("form").onsubmit = async (e) => {
+      e.preventDefault();
+      const to = boardSel.value;
+      const section = secSel.selectedOptions[0].hasAttribute("data-new") ? newSec.value.trim() || null : secSel.value || null;
+      if (to === boardId && section === (tack.section || null)) { close(); return; }
+      submit.disabled = true;
+      try {
+        const res = await api(`/ui/b/${boardId}/t/${tack.id}/move`, { method: "POST", body: { board_id: to, section } });
+        close();
+        const where = to !== boardId ? (boards.find((b) => b.id === to) || {}).title : section;
+        if (onDone) onDone(res, where ? `Moved to ${where}` : "Moved out of its section");
+      } catch (err) { submit.disabled = false; toast(err.message); }
+    };
+  }
+
+  // Removing archives the tack, so Undo can bring it back. Without onRemoved, it leaves for the board.
+  async function removeTack(boardId, tack, onRemoved) {
+    try { await api(`/ui/b/${boardId}/t/${tack.id}`, { method: "DELETE" }); }
+    catch (e) { toast(e.message); return; }
+    const text = `Removed “${tack.title}”`, undo = { board: boardId, tack: tack.id };
+    if (onRemoved) { undoRemove(text, undo); onRemoved(); return; }
+    flash(text, undo);
+    location.href = `/b/${boardId}`;
+  }
+
   // ---- share sheet --------------------------------------------------------------
   function openShare(opts) {
     const state = { what: opts.tackId ? "tack" : "board", access: "respond", exp: "168", label: "" };
@@ -264,7 +400,8 @@
     const footRight = ask ? `<span class="chip inv">${esc(t.card.ask_label || "Respond")}</span>`
       : t.waiting_responses ? `<span class="chip">${plural(t.waiting_responses, "response", "responses")} waiting</span>`
       : t.expires_at ? `<span>ends ${until(t.expires_at)}</span>` : `<span>${ago(t.updated_at)}</span>`;
-    return `<article class="card${ask ? " ask" : ""}" data-href="${tackHref(t.id)}" tabindex="0" role="link" aria-label="${esc(t.title)}">
+    return `<article class="card${ask ? " ask" : ""}" data-href="${tackHref(t.id)}" data-id="${esc(t.id)}" tabindex="0" role="link" aria-label="${esc(t.title)}">
+      ${C.owner ? `<button class="btn icon cardmore" data-more aria-label="More for ${esc(t.title)}" aria-haspopup="menu" aria-expanded="false" tabindex="-1">${I.more}</button>` : ""}
       ${freeform(t.kind) ? preview(t) : ""}
       <div><h3>${esc(t.title)}</h3>${ask ? `<p class="sum">${esc(t.card.ask)}</p>` : t.card && t.card.summary ? `<p class="sum">${esc(t.card.summary)}</p>` : ""}</div>
       ${freeform(t.kind) ? "" : nativeCard(t, canRespond)}
@@ -336,11 +473,16 @@
           </div>
           <aside class="activity${activityOpen ? " open" : ""}" aria-label="Activity" ${activityOpen ? "" : ""}>
             <div style="display:flex;justify-content:space-between;align-items:center"><h2>Activity</h2><button class="btn ghost icon" id="closeAct" aria-label="Close activity">✕</button></div>
-            ${snap.activity.map((a) => `<div class="ev"><span class="av" style="box-shadow:none">${esc(initial(a.actor))}</span><div><div><b style="font-weight:500">${esc(a.actor)}</b> ${esc(a.verb)}${a.tack_id && !a.verb.startsWith("tacked") ? " " + esc(titleOf(a.tack_id)) : ""}${a.detail && a.verb.startsWith("tacked") ? " · " + esc(a.detail) : ""}</div><div class="when">${ago(a.created_at)}</div></div></div>`).join("") || `<p class="mut" style="font-size:13px">Nothing yet.</p>`}
+            ${snap.activity.map((a) => `<div class="ev"><span class="av" style="box-shadow:none">${esc(initial(a.actor))}</span><div><div><b style="font-weight:500">${esc(a.actor)}</b> ${activityText(a)}</div><div class="when">${ago(a.created_at)}</div></div></div>`).join("") || `<p class="mut" style="font-size:13px">Nothing yet.</p>`}
           </aside>
         </div></div></div>`;
       bindSidebar();
       bindCards(app, act);
+      app.querySelectorAll("[data-more]").forEach((btn) => (btn.onclick = (e) => {
+        e.stopPropagation();
+        const t = snap.tacks.find((x) => x.id === btn.closest(".card").dataset.id);
+        if (t) openMenu(btn, tackMenu(C.boardId, t, { contentUrl: t.content_url, onChange: (_res, text) => { if (text) toast(text); load(); }, onRemoved: load }));
+      }));
       const ab = document.getElementById("actBtn");
       const keepAct = () => { try { localStorage.setItem("tack:activity", activityOpen ? "1" : "0"); } catch {} };
       ab.onclick = () => { activityOpen = !activityOpen; keepAct(); render(); };
@@ -360,7 +502,11 @@
       const sb = document.getElementById("shareBtn");
       if (sb) sb.onclick = () => openShare({});
     };
-    const titleOf = (id) => (snap.tacks.find((t) => t.id === id) || {}).title || "";
+    // "Grok tacked a page · Itinerary", "You moved Packing to Plan", "You removed Packing".
+    const activityText = (a) => {
+      if (a.verb.startsWith("tacked")) return esc(a.verb) + (a.detail ? " · " + esc(a.detail) : "");
+      return esc(a.verb) + (a.tack_title ? " " + esc(a.tack_title) : "") + (a.detail && a.verb.startsWith("moved") ? " " + esc(a.detail) : "");
+    };
     await load();
     const refresh = debounce(load, 250);
     live((m) => {
@@ -382,16 +528,16 @@
       const t = cur.tack;
       document.title = t.title + " · Tack";
       const canRespond = cur.me.can_respond;
-      const header = `<header class="top">
-        ${C.singleTack ? `<div class="crumb">${I.pin}<b>${esc(t.title)}</b></div>` : `<a class="btn ghost" href="${boardHref()}">${I.back}<span>${esc(cur.board.title)}</span></a>
-        <div class="crumb" style="justify-content:center"><b>${esc(t.title)}</b>${t.version > 1 ? `<span class="mono mut" style="font-size:11.5px;background:var(--soft);padding:2px 6px;border-radius:6px">v${t.version}</span>` : ""}</div>
-        <div style="display:flex;align-items:center;gap:2px;font-size:12.5px" class="mut">
+      const header = `<header class="top tacktop">
+        ${C.singleTack ? `<div class="crumb">${I.pin}<b>${esc(t.title)}</b></div>` : `<a class="btn ghost back" href="${boardHref()}" aria-label="Back to ${esc(cur.board.title)}">${I.back}<span>${esc(cur.board.title)}</span></a>
+        <div class="crumb title"><b>${esc(t.title)}</b>${t.version > 1 ? `<span class="mono mut" style="font-size:11.5px;background:var(--soft);padding:2px 6px;border-radius:6px">v${t.version}</span>` : ""}</div>
+        <div class="pager mut">
           <a class="btn icon ghost" ${cur.prev ? `href="${tackHref(cur.prev)}"` : 'aria-disabled="true" style="opacity:.35;pointer-events:none"'} aria-label="Previous tack">${I.back}</a>
           <span>${cur.position} of ${cur.count}</span>
           <a class="btn icon ghost" ${cur.next ? `href="${tackHref(cur.next)}"` : 'aria-disabled="true" style="opacity:.35;pointer-events:none"'} aria-label="Next tack">${I.next}</a></div>`}
         <div class="who">${presenceHTML(cur.presence)}</div>
-        ${cur.content_url ? `<a class="btn ghost icon" href="${esc(cur.content_url)}" target="_blank" rel="noopener" aria-label="Open on its own">${I.open}</a>` : ""}
-          ${C.owner ? `<button class="btn ghost icon" id="removeTack" aria-label="Remove tack" title="Remove tack">${I.trash}</button>` : ""}
+        ${C.owner ? `<button class="btn ghost icon" id="moreBtn" aria-label="More" aria-haspopup="menu" aria-expanded="false" title="More">${I.more}</button>`
+          : cur.content_url ? `<a class="btn ghost icon" href="${esc(cur.content_url)}" target="_blank" rel="noopener" aria-label="Open on its own">${I.open}</a>` : ""}
         ${C.owner ? `<button class="btn primary" id="shareBtn">Share</button>` : ""}
       </header>`;
       if (full || !frame) {
@@ -401,15 +547,15 @@
         app.querySelector(".top").outerHTML = header;
       }
       renderPanel();
-      const rt = document.getElementById("removeTack");
-      if (rt) rt.onclick = async () => {
-        if (!rt.dataset.sure) {
-          rt.dataset.sure = "1"; rt.classList.remove("icon"); rt.style.color = "var(--bad)"; rt.textContent = "Remove this tack? Press again";
-          setTimeout(() => { if (document.body.contains(rt)) { delete rt.dataset.sure; rt.classList.add("icon"); rt.style.color = ""; rt.innerHTML = I.trash; } }, 5000);
-          return;
-        }
-        try { await api(`/ui/b/${C.boardId}/t/${C.tackId}`, { method: "DELETE" }); location.href = boardHref(); } catch (e) { toast(e.message); }
-      };
+      const mb = document.getElementById("moreBtn");
+      if (mb) mb.onclick = () => openMenu(mb, tackMenu(C.boardId, t, {
+        contentUrl: cur.content_url,
+        onChange: (res, text) => {
+          if (res.board_id !== C.boardId) { flash(text); location.href = `/b/${res.board_id}/t/${t.id}`; return; }
+          if (text) toast(text);
+          refresh();
+        },
+      }));
       const sb = document.getElementById("shareBtn");
       if (sb) sb.onclick = () => openShare({ tackId: C.tackId });
     };

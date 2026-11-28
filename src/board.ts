@@ -1,5 +1,5 @@
 import { DurableObject } from "cloudflare:workers";
-import { type Env, now, randomId, sha256Hex, bad, notFound, cleanPath, cleanType, b64ToBytes, expiryFrom, homeStub, hours } from "./util";
+import { type Env, now, randomId, sha256Hex, bad, notFound, cleanPath, cleanType, b64ToBytes, expiryFrom, boardStub, homeStub, hours } from "./util";
 import { PRIMARY_AGENT, type BoardSummary } from "./home";
 import { deliverWake } from "./wake";
 
@@ -49,6 +49,15 @@ interface FileRef {
   hash: string;
   type: string;
   size: number;
+}
+
+/** A tack with its history, state and responses, as it travels to another board. File bodies follow one by one. */
+export interface TackExport {
+  tack: TackRow;
+  versions: { version: number; files_json: string; note: string | null; created_by: string; created_at: number }[];
+  state: { key: string; value: string; updated_by: string | null; updated_at: number }[];
+  responses: Omit<ResponseRow, "id" | "tack_id">[];
+  blobs: { hash: string; size: number; in_r2: number }[];
 }
 
 export interface TackRow {
@@ -211,8 +220,8 @@ export class Board extends DurableObject<Env> {
         state: t.kind === "checklist" || t.kind === "poll" ? this.stateOf(t.id) : undefined,
         waiting_responses: pendingBy.get(t.id) ?? 0,
       })),
-      activity: this.all<{ actor: string; verb: string; tack_id: string | null; detail: string | null; created_at: number }>(
-        "SELECT actor, verb, tack_id, detail, created_at FROM activity ORDER BY id DESC LIMIT 30",
+      activity: this.all<{ actor: string; verb: string; tack_id: string | null; tack_title: string | null; detail: string | null; created_at: number }>(
+        "SELECT a.actor, a.verb, a.tack_id, t.title AS tack_title, a.detail, a.created_at FROM activity a LEFT JOIN tacks t ON t.id = a.tack_id ORDER BY a.id DESC LIMIT 30",
       ),
       presence: this.presence(),
     };
@@ -277,7 +286,8 @@ export class Board extends DurableObject<Env> {
       newVersion = true;
     }
     this.sql.exec("UPDATE tacks SET updated_at = ? WHERE id = ?", now(), id);
-    this.log(actor, newVersion ? "updated" : "changed", id, input.note);
+    const renamed = input.title !== undefined && input.section === undefined && input.card === undefined && input.expires_in_hours === undefined;
+    this.log(actor, newVersion ? "updated" : renamed ? "renamed" : "changed", id, input.note);
     this.markWorking(actor, id);
     await this.changed(actor, id);
     await this.scheduleAlarm();
@@ -357,9 +367,20 @@ export class Board extends DurableObject<Env> {
   async archiveTack(id: string, actor: Actor) {
     this.getTackRow(id);
     this.sql.exec("UPDATE tacks SET archived_at = ? WHERE id = ?", now(), id);
-    this.log(actor, "archived", id);
+    this.log(actor, "removed", id);
     await this.changed(actor, id);
     return { archived: id };
+  }
+
+  /** Brings back an archived tack, where it was. */
+  async restoreTack(id: string, actor: Actor) {
+    this.requireBoard();
+    if (!this.one("SELECT 1 AS x FROM tacks WHERE id = ? AND archived_at IS NOT NULL", id)) throw notFound("There's no removed tack to bring back");
+    this.sql.exec("UPDATE tacks SET archived_at = NULL WHERE id = ?", id);
+    this.log(actor, "restored", id);
+    await this.changed(actor, id);
+    await this.scheduleAlarm();
+    return this.tackInfo(id);
   }
 
   async deleteTack(id: string, actor: Actor) {
@@ -376,6 +397,7 @@ export class Board extends DurableObject<Env> {
       const section = to.section ? clip(to.section, 60) : null;
       if (section) this.ensureSection(section);
       this.sql.exec("UPDATE tacks SET section = ? WHERE id = ?", section, id);
+      this.log(actor, "moved", id, section ? `to ${section}` : "out of its section");
     }
     if (to.before) {
       const b = this.one<{ position: number }>("SELECT position FROM tacks WHERE id = ?", to.before);
@@ -384,6 +406,81 @@ export class Board extends DurableObject<Env> {
     }
     await this.changed(actor, id);
     return this.tackInfo(id);
+  }
+
+  // ---- moving a tack to another board (see transferTack) -------------------------
+
+  exportTack(id: string): TackExport {
+    const tack = this.getTackRow(id);
+    const versions = this.all<TackExport["versions"][number]>("SELECT version, files_json, note, created_by, created_at FROM versions WHERE tack_id = ? ORDER BY version", id);
+    const hashes = new Set<string>();
+    for (const v of versions) for (const f of Object.values(JSON.parse(v.files_json) as Record<string, FileRef>)) hashes.add(f.hash);
+    return {
+      tack, versions,
+      state: this.all("SELECT key, value, updated_by, updated_at FROM state WHERE tack_id = ?", id),
+      responses: this.all("SELECT type, data_json, from_viewer, created_at, delivered_at, delivery_note, picked_up_at, picked_up_by, reply_text, reply_at FROM responses WHERE tack_id = ? ORDER BY id", id),
+      blobs: this.all("SELECT hash, size, in_r2 FROM blobs WHERE hash IN (SELECT value FROM json_each(?))", JSON.stringify([...hashes])),
+    };
+  }
+
+  blobBody(hash: string) {
+    return this.readBlob(hash);
+  }
+
+  missingBlobs(hashes: string[]): string[] {
+    const have = new Set(this.all<{ hash: string }>("SELECT hash FROM blobs WHERE hash IN (SELECT value FROM json_each(?))", JSON.stringify(hashes)).map((b) => b.hash));
+    return hashes.filter((h) => !have.has(h));
+  }
+
+  /** A file body arriving with a moved tack. Null means it was already copied in R2. */
+  importBlob(hash: string, body: ArrayBuffer | null, size: number) {
+    this.requireBoard();
+    this.sql.exec("INSERT OR IGNORE INTO blobs (hash, body, size, in_r2) VALUES (?, ?, ?, ?)", hash, body, size, body ? 0 : 1);
+  }
+
+  /** Puts a moved tack at the end of this board. Its files must already be here. Importing the same tack again replaces it. */
+  async importTack(exp: TackExport, section: string | null, fromTitle: string, actor: Actor) {
+    this.requireBoard();
+    const t = exp.tack;
+    const sec = section ? clip(section, 60) : null;
+    if (sec) this.ensureSection(sec);
+    for (const q of ["DELETE FROM versions WHERE tack_id = ?", "DELETE FROM state WHERE tack_id = ?", "DELETE FROM responses WHERE tack_id = ?", "DELETE FROM tacks WHERE id = ?"]) this.sql.exec(q, t.id);
+    const pos = (this.one<{ p: number }>("SELECT MAX(position) AS p FROM tacks")?.p ?? 0) + 1;
+    this.sql.exec(
+      `INSERT INTO tacks (id, section, position, kind, title, entry, version, data_json, status_text, status_at, status_by, card_summary, card_ask, card_ask_label,
+       card_ask_open, created_by, created_at, updated_at, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      t.id, sec, pos, t.kind, t.title, t.entry, t.version, t.data_json, t.status_text, t.status_at, t.status_by, t.card_summary, t.card_ask, t.card_ask_label,
+      t.card_ask_open, t.created_by, t.created_at, now(), t.expires_at,
+    );
+    for (const v of exp.versions) {
+      this.sql.exec("INSERT INTO versions (tack_id, version, files_json, note, created_by, created_at) VALUES (?, ?, ?, ?, ?, ?)", t.id, v.version, v.files_json, v.note, v.created_by, v.created_at);
+    }
+    for (const st of exp.state) {
+      this.sql.exec("INSERT INTO state (tack_id, key, value, updated_by, updated_at) VALUES (?, ?, ?, ?, ?)", t.id, st.key, st.value, st.updated_by, st.updated_at);
+    }
+    let unsent = false;
+    for (const r of exp.responses) {
+      const waiting = !r.delivered_at && !r.picked_up_at; // this board's agent gets woken for these
+      unsent ||= waiting;
+      this.sql.exec(
+        "INSERT INTO responses (tack_id, type, data_json, from_viewer, created_at, delivered_at, delivery_note, picked_up_at, picked_up_by, reply_text, reply_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        t.id, r.type, r.data_json, r.from_viewer, r.created_at, r.delivered_at, waiting ? null : r.delivery_note, r.picked_up_at, r.picked_up_by, r.reply_text, r.reply_at,
+      );
+    }
+    this.log(actor, "moved", t.id, `here from ${fromTitle}`);
+    await this.changed(actor, t.id);
+    if (unsent) await this.queueWake();
+    else await this.scheduleAlarm();
+    return this.tackInfo(t.id);
+  }
+
+  /** The old board's side of a move: the tack now lives on another board. */
+  async dropMovedTack(id: string, toTitle: string, actor: Actor) {
+    const t = this.getTackRow(id);
+    this.purgeTack(id);
+    this.log(actor, `moved ${t.title}`, null, `to ${toTitle}`);
+    await this.changed(actor, id);
+    return { moved: id };
   }
 
   async deleteBoard(actor: Actor) {
@@ -814,7 +911,12 @@ export class Board extends DurableObject<Env> {
   private async attemptDelivery(deliveryId: number) {
     const d = this.one<{ id: number; agent_id: string; response_ids: string; attempts: number }>("SELECT * FROM deliveries WHERE id = ?", deliveryId);
     if (!d) return;
-    const ids = JSON.parse(d.response_ids) as number[];
+    // Responses can leave while a wake-up waits to retry: their tack was deleted, expired or moved.
+    const ids = (JSON.parse(d.response_ids) as number[]).filter((id) => this.one("SELECT 1 AS x FROM responses WHERE id = ?", id));
+    if (!ids.length) {
+      this.sql.exec("UPDATE deliveries SET status = 'failed', last_error = 'Its responses were removed' WHERE id = ?", deliveryId);
+      return;
+    }
     const agent = await homeStub(this.env).getAgent(d.agent_id);
     const rows = ids.map((id) => this.responseView(id));
     const info = this.boardInfo();
@@ -903,4 +1005,33 @@ export function bytesToB64(bytes: Uint8Array): string {
   let s = "";
   for (let i = 0; i < bytes.length; i += 0x8000) s += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
   return btoa(s);
+}
+
+/**
+ * Moves a tack to another board, keeping its versions, state and responses. Files go first, then the
+ * tack, then it leaves the old board, so a failure part way leaves it where it was (or on both boards)
+ * and running the move again finishes it.
+ */
+export async function transferTack(env: Env, fromId: string, tackId: string, toId: string, section: string | null, actor: Actor) {
+  const from = boardStub(env, fromId);
+  const to = boardStub(env, toId);
+  const [src, dst] = await Promise.all([from.boardInfo(), to.boardInfo()]);
+  const exp = await from.exportTack(tackId);
+  const missing = new Set(await to.missingBlobs(exp.blobs.map((b) => b.hash)));
+  for (const b of exp.blobs) {
+    if (!missing.has(b.hash)) continue;
+    if (!b.in_r2) {
+      await to.importBlob(b.hash, await from.blobBody(b.hash), b.size);
+      continue;
+    }
+    const obj = await env.FILES?.get(`${fromId}/${b.hash}`);
+    if (!obj) throw notFound("One of this tack's files is missing from R2");
+    const { readable, writable } = new FixedLengthStream(b.size);
+    await Promise.all([obj.body.pipeTo(writable), env.FILES!.put(`${toId}/${b.hash}`, readable)]);
+    await to.importBlob(b.hash, null, b.size);
+  }
+  const info = await to.importTack(exp, section, src.title, actor);
+  await from.dropMovedTack(tackId, dst.title, actor);
+  await homeStub(env).moveTackShares(tackId, toId);
+  return info;
 }

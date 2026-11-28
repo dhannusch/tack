@@ -1,6 +1,6 @@
 import { WorkerEntrypoint } from "cloudflare:workers";
 import { type Env, HttpError, json, homeStub, boardStub, safeEqual, expiryFrom, OWNER } from "./util";
-import { type Actor } from "./board";
+import { type Actor, transferTack } from "./board";
 import { PRIMARY_AGENT } from "./home";
 import { handleMcp } from "./mcp";
 import { handleOAuth } from "./oauth";
@@ -279,6 +279,24 @@ async function uiApi(request: Request, env: Env, url: URL): Promise<Response> {
     case "DELETE ":
       if (!owner) break;
       return json(await board.archiveTack(tackId, actor));
+    case "POST /restore":
+      if (!owner) break;
+      return json(await board.restoreTack(tackId, actor));
+    case "PATCH ": {
+      if (!owner) break;
+      const title = String(((await request.json()) as { title?: string }).title ?? "").trim();
+      if (!title) return json({ error: "Give the tack a name" }, 400);
+      return json(await board.updateTack(tackId, { title }, actor));
+    }
+    case "POST /move": {
+      if (!owner) break;
+      const body = await request.json() as { board_id?: string; section?: string | null };
+      const section = typeof body.section === "string" ? body.section.trim() || null : null;
+      const to = body.board_id ?? boardId;
+      if (!/^[a-z0-9]{1,40}$/.test(to)) return json({ error: "Pick a board to move it to" }, 400);
+      const tack = to === boardId ? await board.moveTack(tackId, { section }, actor) : await transferTack(env, boardId, tackId, to, section, actor);
+      return json({ board_id: to, tack });
+    }
   }
   return json({ error: "Not found" }, 404);
 }

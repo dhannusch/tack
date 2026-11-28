@@ -16,6 +16,7 @@ export const APP_CSS = /* css */ `
 :root[data-theme="dark"] { ${DARK} }
 @media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) { ${DARK} } }
 * { box-sizing: border-box; }
+[hidden] { display: none !important; }
 html, body { margin: 0; background: var(--bg); color: var(--fg); font: 14px/1.5 var(--font); -webkit-font-smoothing: antialiased; }
 ::selection { background: var(--sigsoft); }
 a { color: inherit; text-decoration: none; }
@@ -133,11 +134,32 @@ button { font: inherit; color: inherit; }
 .resp:last-child { border-bottom: 0; }
 .ver { display: flex; justify-content: space-between; gap: 10px; font-size: 13px; padding: 8px 10px; border-radius: 9px; }
 .ver.on { background: var(--soft); }
+.tacktop .crumb.title { justify-content: center; }
+.pager { display: flex; align-items: center; gap: 2px; font-size: 12.5px; }
+@media (max-width: 600px) {
+  .tacktop { flex-wrap: nowrap; gap: 2px; padding: 6px 8px; }
+  .tacktop .back { width: 44px; padding: 0; } .tacktop .back span, .pager span { display: none; }
+  .tacktop .crumb.title { justify-content: flex-start; font-size: 14px; } .tacktop .btn.primary { margin-left: 4px; }
+}
 @media (max-width: 960px) {
   .tackwrap { flex-direction: column; }
   .stage iframe { min-height: 72dvh; }
   .panel { width: auto; max-height: none; position: static; box-shadow: inset 0 1px 0 var(--line); }
 }
+
+/* menu */
+.menu { position: fixed; z-index: 45; min-width: 196px; padding: 5px; border-radius: 12px; background: var(--bg); box-shadow: 0 0 0 1px var(--line), 0 16px 40px -16px rgb(0 0 0 / .35); display: flex; flex-direction: column; animation: tkmenu .15s var(--ease); }
+.menu > * { display: flex; align-items: center; gap: 10px; min-height: 36px; padding: 0 10px; border: 0; border-radius: 8px; background: none; font-size: 13.5px; text-align: left; cursor: pointer; color: var(--fg); }
+.menu > :hover, .menu > :focus-visible { background: var(--soft); outline: none; }
+.menu > .danger { color: var(--bad); }
+@media (pointer: coarse) { .menu > * { min-height: 44px; } }
+@keyframes tkmenu { from { opacity: 0; transform: translateY(-4px) scale(.98); } }
+@media (prefers-reduced-motion: reduce) { .menu { animation: none; } }
+.cardmore { position: absolute; top: 8px; right: 8px; z-index: 2; width: 30px; height: 30px; border-radius: 8px; background: var(--surf); box-shadow: inset 0 0 0 1px var(--line); color: var(--mut); opacity: 0; }
+.card:hover .cardmore, .cardmore[aria-expanded="true"] { opacity: 1; }
+.cardmore:hover { color: var(--fg); }
+.cardmore ~ div h3 { padding-right: 30px; }
+@media (hover: none) { .cardmore { display: none; } }
 
 /* sheet */
 .scrim { position: fixed; inset: 0; background: var(--dim); z-index: 40; display: flex; align-items: flex-start; justify-content: flex-end; padding: 60px 16px 16px; }
@@ -182,6 +204,10 @@ select.field { appearance: none; cursor: pointer; padding-right: 34px;
 .fact .k { font-size: 12px; color: var(--mut); } .fact .v { font-size: 13.5px; font-weight: 500; } .fact .d { font-size: 12.5px; color: var(--mut); }
 .toast { position: fixed; left: 50%; bottom: 22px; transform: translate(-50%, 16px); opacity: 0; background: var(--fg); color: var(--bg); padding: 10px 16px; border-radius: 99px; font-weight: 500; font-size: 13px; transition: all .2s var(--ease); pointer-events: none; z-index: 60; }
 .toast.show { opacity: 1; transform: translate(-50%, 0); }
+.toast.act { display: flex; align-items: center; gap: 12px; padding: 5px 5px 5px 16px; max-width: calc(100vw - 32px); }
+.toast.act.show { pointer-events: auto; }
+.toast button { border: 0; border-radius: 99px; padding: 0 12px; min-height: 30px; font: inherit; font-weight: 600; cursor: pointer; color: inherit; background: color-mix(in srgb, var(--bg) 18%, transparent); }
+@media (pointer: coarse) { .toast button { min-height: 38px; } }
 .signin { min-height: 100dvh; display: grid; place-items: center; padding: 16px; text-align: center; }
 .signin > div { max-width: 420px; display: flex; flex-direction: column; gap: 10px; align-items: center; }
 .signin h1 { margin: 8px 0 0; font-size: 24px; letter-spacing: -.02em; }
