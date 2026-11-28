@@ -684,7 +684,7 @@ export class Board extends DurableObject<Env> {
     const viewer = request.headers.get("x-tack-viewer") ?? "Someone";
     const pair = new WebSocketPair();
     this.ctx.acceptWebSocket(pair[1], [viewer]);
-    pair[1].serializeAttachment({ viewer, at: now() });
+    pair[1].serializeAttachment({ viewer, at: now(), tack_id: request.headers.get("x-tack-only-tack") });
     this.broadcast({ t: "presence", presence: this.presence() });
     return new Response(null, { status: 101, webSocket: pair[0] });
   }
@@ -708,10 +708,13 @@ export class Board extends DurableObject<Env> {
     return { viewers: [...viewers], agent: working && working.until > now() ? working : null };
   }
 
-  private broadcast(msg: unknown, except?: WebSocket) {
+  /** A socket opened from a tack-scoped share gets no messages about other tacks. */
+  private broadcast(msg: { t: string; tack_id?: string | null; [k: string]: unknown }, except?: WebSocket) {
     const data = JSON.stringify(msg);
     for (const ws of this.ctx.getWebSockets()) {
       if (ws === except) continue;
+      const only = (ws.deserializeAttachment() as { tack_id?: string | null } | null)?.tack_id;
+      if (only && msg.tack_id && msg.tack_id !== only) continue;
       try { ws.send(data); } catch { /* closing */ }
     }
   }

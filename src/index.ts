@@ -191,6 +191,7 @@ async function uiApi(request: Request, env: Env, url: URL): Promise<Response> {
   if (!m) return json({ error: "Not found" }, 404);
   const [, boardId, tackId, action = ""] = m;
   let actor: Actor;
+  let onlyTack: string | null = null; // a tack-scoped share sees only that tack
   if (owner) actor = ownerActor();
   else {
     const token = request.headers.get("x-tack-share") ?? url.searchParams.get("s");
@@ -199,6 +200,7 @@ async function uiApi(request: Request, env: Env, url: URL): Promise<Response> {
       return json({ error: "This link doesn't give access to that" }, 403);
     }
     actor = { kind: "share", id: s.id, name: viewerFor(s), access: s.access };
+    onlyTack = s.tack_id;
   }
   const board = boardStub(env, boardId);
 
@@ -206,6 +208,8 @@ async function uiApi(request: Request, env: Env, url: URL): Promise<Response> {
     if (request.headers.get("upgrade") !== "websocket") return json({ error: "Expected a WebSocket" }, 426);
     const headers = new Headers(request.headers);
     headers.set("x-tack-viewer", actor.name);
+    if (onlyTack) headers.set("x-tack-only-tack", onlyTack);
+    else headers.delete("x-tack-only-tack");
     return board.fetch(new Request(request.url, { headers, method: "GET" }));
   }
 
