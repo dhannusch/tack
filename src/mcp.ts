@@ -1,12 +1,19 @@
 import { OPS, runOp, type OpContext } from "./ops";
 import { INSTRUCTIONS } from "./guide";
 import { HttpError } from "./util";
+import { contentOrigin } from "./content";
+import { CARD_HTML, CARD_URI, cardResource } from "./card";
 
 // A small, stateless MCP server over Streamable HTTP. Every request is a JSON-RPC message
 // (or batch) sent with POST; replies are plain JSON. No sessions, no SSE. Keeping it this small
 // keeps the whole Worker small enough to install in one API call.
 
 const SUPPORTED = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
+
+// Tools that make or change a tack show the MCP Apps card. The legacy flat key is kept, as the
+// ext-apps SDK does, for hosts that predate _meta.ui.
+const CARD_TOOLS = new Set(["tack", "update_tack", "edit_tack", "import_file"]);
+const CARD_TOOL_META = { ui: { resourceUri: CARD_URI }, "ui/resourceUri": CARD_URI };
 
 interface RpcMessage {
   jsonrpc: "2.0";
@@ -68,7 +75,7 @@ async function dispatch(method: string, params: Record<string, any>, ctx: OpCont
       const requested = String(params.protocolVersion ?? "");
       return {
         protocolVersion: SUPPORTED.includes(requested) ? requested : SUPPORTED[0],
-        capabilities: { tools: { listChanged: false } },
+        capabilities: { tools: { listChanged: false }, resources: {}, extensions: { "io.modelcontextprotocol/ui": {} } },
         serverInfo: { name: "tack", title: "Tack", version: "0.1.0" },
         instructions: INSTRUCTIONS,
       };
@@ -86,6 +93,7 @@ async function dispatch(method: string, params: Record<string, any>, ctx: OpCont
           description: op.description,
           inputSchema: op.input,
           annotations: { title: TITLES[name], readOnlyHint: !!op.readOnly, destructiveHint: !!op.destructive, openWorldHint: name === "import_file" },
+          ...(CARD_TOOLS.has(name) ? { _meta: CARD_TOOL_META } : {}),
         })),
       };
     case "tools/call": {
@@ -105,7 +113,14 @@ async function dispatch(method: string, params: Record<string, any>, ctx: OpCont
       }
     }
     case "resources/list":
-      return { resources: [] };
+      return { resources: [cardResource(contentOrigin(ctx.env, ctx.origin))] };
+    case "resources/templates/list":
+      return { resourceTemplates: [] };
+    case "resources/read": {
+      if (params.uri !== CARD_URI) throw new RpcError(-32002, `Resource not found: ${params.uri}`);
+      const { uri, mimeType, _meta } = cardResource(contentOrigin(ctx.env, ctx.origin));
+      return { contents: [{ uri, mimeType, text: CARD_HTML, _meta }] };
+    }
     case "prompts/list":
       return { prompts: [] };
     default:
