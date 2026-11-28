@@ -250,7 +250,7 @@ export const OPS: Record<string, Op> = {
       const len = Number(res.headers.get("content-length") ?? 0);
       if (len > max) throw bad(`That file is ${(len / 1e6).toFixed(1)} MB, over the ${(max / 1e6).toFixed(1)} MB limit${ctx.env.FILES ? "" : " (turn on R2 for larger files)"}`);
       const bytes = await res.arrayBuffer();
-      const type = (res.headers.get("content-type") ?? "").split(";")[0] || undefined;
+      const type = res.headers.get("content-type") ?? undefined;
       const name = decodeURIComponent(u.pathname.split("/").pop() || "file").replace(/[^\w.\- ]+/g, "_") || "file";
       const info = await boardStub(ctx.env, a.board_id).createFileTack({ title: a.title ?? name, filename: name, bytes, type, section: a.section, card: a.card, expires_in_hours: a.expires_in_hours }, ctx.actor);
       return withUrl(info, ctx, a.board_id);

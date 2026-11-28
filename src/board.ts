@@ -1,5 +1,5 @@
 import { DurableObject } from "cloudflare:workers";
-import { type Env, now, randomId, sha256Hex, bad, notFound, cleanPath, typeFor, b64ToBytes, expiryFrom, homeStub, hours } from "./util";
+import { type Env, now, randomId, sha256Hex, bad, notFound, cleanPath, cleanType, b64ToBytes, expiryFrom, homeStub, hours } from "./util";
 import { PRIMARY_AGENT, type BoardSummary } from "./home";
 import { deliverWake } from "./wake";
 
@@ -585,7 +585,7 @@ export class Board extends DurableObject<Env> {
     const out = new Map<string, FileRef>();
     const add = async (path: string, body: Uint8Array, type?: string) => {
       const p = cleanPath(path);
-      out.set(p, { hash: await this.putBlob(body), type: type || typeFor(p), size: body.byteLength });
+      out.set(p, { hash: await this.putBlob(body), type: cleanType(type, p), size: body.byteLength });
     };
     if (input.content !== undefined) {
       const entry = defaultEntry(kind, input);

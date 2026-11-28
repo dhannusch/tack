@@ -90,6 +90,18 @@ export function typeFor(path: string): string {
   return TYPES[ext] ?? "application/octet-stream";
 }
 
+const TOKEN = "[a-z0-9][a-z0-9!#$&^_.+-]*";
+const ESSENCE = new RegExp(`^${TOKEN}/${TOKEN}$`);
+const CHARSET = /^charset="?([a-z0-9._:-]+)"?$/;
+
+/** A file's media type as Tack stores it: lowercase, and no parameters but a text type's charset. Falls back to the path's type. */
+export function cleanType(raw: unknown, path: string): string {
+  const [essence, ...params] = String(raw ?? "").split(";").map((s) => s.trim().toLowerCase());
+  if (!ESSENCE.test(essence)) return typeFor(path);
+  const charset = essence.startsWith("text/") ? params.map((p) => p.match(CHARSET)?.[1]).find(Boolean) : undefined;
+  return charset ? `${essence}; charset=${charset}` : essence;
+}
+
 export function cleanPath(p: string): string {
   const parts = String(p).replace(/\\/g, "/").split("/").filter((s) => s && s !== "." && s !== "..");
   if (!parts.length) throw bad(`Invalid file path "${p}"`);

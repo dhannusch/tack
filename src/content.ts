@@ -3,9 +3,9 @@ import { type Env, boardStub, subkey, hmacHex, safeEqual, esc, typeFor } from ".
 import { RUNTIME_JS } from "./runtime";
 import { KIT_CSS } from "./kit";
 
-// Serves tack content, and only tack content, from the content hostname. Every HTML or SVG
-// response carries a sandbox CSP, so even opened directly it has no origin and no access to
-// anything of the owner's. URLs are signed per version and expire.
+// Serves tack content, and only tack content, from the content hostname. Every response but the
+// runtime script and the kit stylesheet carries a sandbox CSP, whatever its type, so even opened
+// directly it has no origin and no access to anything of the owner's. URLs are signed per version and expire.
 
 const SANDBOX = "sandbox allow-scripts allow-forms allow-popups allow-popups-to-escape-sandbox allow-modals allow-downloads allow-presentation";
 const HOUR = 3600;
@@ -25,6 +25,12 @@ export async function serveContent(request: Request, env: Env): Promise<Response
   const url = new URL(request.url);
   if (url.pathname === "/_rt.js") return asset(RUNTIME_JS, "text/javascript; charset=utf-8");
   if (url.pathname === "/kit.css") return asset(KIT_CSS, "text/css; charset=utf-8");
+  const res = await serveTack(request, env, url).catch(() => plain("Bad request", 400));
+  res.headers.set("content-security-policy", SANDBOX);
+  return res;
+}
+
+async function serveTack(request: Request, env: Env, url: URL): Promise<Response> {
   if (request.method === "OPTIONS") return new Response(null, { headers: cors() });
 
   const m = url.pathname.match(/^\/_c\/([a-z0-9]+)\/([a-z0-9]+)\/(\d+)\/(\d+)\.([a-f0-9]{32})\/(.*)$/);
@@ -62,9 +68,7 @@ export async function serveContent(request: Request, env: Env): Promise<Response
   if (type.startsWith("text/html")) {
     return html(injectRuntime(new TextDecoder().decode(file.body)));
   }
-  const headers: Record<string, string> = { "content-type": type, ...cors(), "cache-control": "private, max-age=3600", "x-content-type-options": "nosniff" };
-  if (type.startsWith("image/svg") || type.includes("xml")) headers["content-security-policy"] = SANDBOX;
-  return new Response(file.body, { headers });
+  return new Response(file.body, { headers: { "content-type": type, ...cors(), "cache-control": "private, max-age=3600", "x-content-type-options": "nosniff" } });
 }
 
 function injectRuntime(doc: string): string {
@@ -126,7 +130,6 @@ function html(body: string): Response {
   return new Response(body, {
     headers: {
       "content-type": "text/html; charset=utf-8",
-      "content-security-policy": SANDBOX,
       "cache-control": "private, max-age=3600",
       "x-content-type-options": "nosniff",
       "referrer-policy": "no-referrer",
