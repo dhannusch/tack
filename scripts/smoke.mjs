@@ -5,6 +5,7 @@
 //
 // Prints one PASS, FAIL or SKIP line per check and exits 1 if any check fails.
 // It makes one board that expires in an hour, and deletes it at the end even when a check fails.
+// When it approves an OAuth client, it removes the agent that made, named "Tack smoke".
 import { createHash, randomBytes } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 
@@ -23,6 +24,7 @@ const PAGE = `<!doctype html><html><head><meta charset="utf-8"><title>Smoke</tit
 </body></html>`;
 const EDITED = "Edited by the smoke test";
 const REPLY = "Got A. Thanks from the smoke test.";
+const CLIENT_NAME = "Tack smoke";
 
 // ---- running checks ------------------------------------------------------------
 
@@ -108,7 +110,7 @@ function hiddenInputs(html) {
 
 // ---- the checks ------------------------------------------------------------------
 
-let boardId, tackId, version, previewUrl, shareToken, responseId, cookie;
+let boardId, tackId, version, previewUrl, shareToken, responseId, cookie, approved;
 
 async function coreChecks() {
   await check("create_board", async () => {
@@ -201,7 +203,7 @@ async function coreChecks() {
 }
 
 async function oauthChecks() {
-  let as, resource, clientId, location, tokens;
+  let as, resource, clientId, callback, tokens;
   const redirectUri = "http://127.0.0.1:9/cb";
   const verifier = b64url(randomBytes(32));
   const state = b64url(randomBytes(16));
@@ -238,7 +240,7 @@ async function oauthChecks() {
     const res = await http(as.registration_endpoint, {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ client_name: "Tack smoke", redirect_uris: [redirectUri], token_endpoint_auth_method: "none" }),
+      body: JSON.stringify({ client_name: CLIENT_NAME, redirect_uris: [redirectUri], token_endpoint_auth_method: "none" }),
     });
     const client = await json(res, "register");
     expect(client.client_id, `no client_id in ${JSON.stringify(client)}`);
@@ -264,20 +266,21 @@ async function oauthChecks() {
 
   await check("oauth approve redirects with a code", async () => {
     need(clientId && cookie, "a client and an owner session");
-    const body = new URLSearchParams({ ...form, ...params(), decision: "approve", approve: "1" });
+    const body = new URLSearchParams({ ...form, ...params(), decision: "approve" });
     const res = await http(as.authorization_endpoint, { method: "POST", headers: { cookie, origin: app.origin }, body, redirect: "manual" });
     if (res.status < 300 || res.status >= 400) throw new Error(`approve answered ${res.status}: ${(await res.text()).slice(0, 200)}`);
-    location = new URL(res.headers.get("location") ?? "", as.authorization_endpoint);
-    expect(`${location.origin}${location.pathname}` === redirectUri, `redirected to ${location}`);
-    expect(!location.searchParams.get("error"), `error=${location.searchParams.get("error")}`);
-    expect(location.searchParams.get("state") === state, "state didn't round-trip");
-    expect(location.searchParams.get("code"), "no code");
+    callback = new URL(res.headers.get("location") ?? "", as.authorization_endpoint);
+    expect(`${callback.origin}${callback.pathname}` === redirectUri, `redirected to ${callback}`);
+    expect(!callback.searchParams.get("error"), `error=${callback.searchParams.get("error")}`);
+    expect(callback.searchParams.get("state") === state, "state didn't round-trip");
+    expect(callback.searchParams.get("code"), "no code");
+    approved = true;
   });
 
   const token = (fields) => http(as.token_endpoint, { method: "POST", body: new URLSearchParams({ client_id: clientId, resource, ...fields }) });
 
   await check("oauth token exchange", async () => {
-    const code = need(location?.searchParams.get("code"), "a code");
+    const code = need(callback?.searchParams.get("code"), "a code");
     tokens = await json(await token({ grant_type: "authorization_code", code, redirect_uri: redirectUri, code_verifier: verifier }), "token");
     expect(tokens.access_token && tokens.refresh_token, "no access_token or refresh_token");
     expect(String(tokens.token_type).toLowerCase() === "bearer", `token_type is ${tokens.token_type}`);
@@ -329,7 +332,7 @@ try {
     await coreChecks();
     await oauthChecks();
   } else {
-    console.log("Stopped: Tack didn't answer, so the other checks can't run.");
+    console.log("Stopped. The other checks need health and mcp initialize to pass.");
   }
 } finally {
   if (boardId) {
@@ -337,6 +340,14 @@ try {
       await tool("delete_board", { board_id: boardId });
       const boards = await tool("list_boards");
       expect(Array.isArray(boards) && !boards.some((b) => b.id === boardId), "the board is still listed");
+    });
+  }
+  if (approved) {
+    await check("remove the OAuth agent", async () => {
+      const { agents } = await json(await http("/ui/agents", { headers: { cookie } }), "/ui/agents");
+      const smoke = agents.filter((a) => a.name === CLIENT_NAME);
+      expect(smoke.length, `no agent named ${CLIENT_NAME}`);
+      for (const a of smoke) await json(await http(`/ui/agents/${a.id}`, { method: "DELETE", headers: { cookie, origin: app.origin } }), "removing the agent");
     });
   }
   if (cookie) await http("/auth/sign-out", { method: "POST", headers: { cookie, origin: app.origin }, redirect: "manual" }).catch(() => {});
