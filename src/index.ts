@@ -2,7 +2,7 @@ import { WorkerEntrypoint } from "cloudflare:workers";
 import { type Env, HttpError, json, homeStub, boardStub, safeEqual, expiryFrom, OWNER } from "./util";
 import { type Actor, transferTack } from "./board";
 import { PRIMARY_AGENT } from "./home";
-import { maskedWakeHeaders, sendTestWake, wakeSettings } from "./wake";
+import { maskedWakeHeaders, maskedWakeKey, sendTestWake, wakeSettings } from "./wake";
 import { handleMcp } from "./mcp";
 import { handleOAuth } from "./oauth";
 import { OPS, runOp } from "./ops";
@@ -177,8 +177,11 @@ async function uiApi(request: Request, env: Env, url: URL): Promise<Response> {
     const home = homeStub(env);
     if (method === "GET") {
       await home.ensurePrimary();
-      // Header values and the signing secret never go to the browser.
-      const agents = (await home.listAgents()).map(({ wake_secret: _s, wake_headers_json: h, ...a }) => ({ ...a, wake_headers: maskedWakeHeaders(h) }));
+      // Header values, keys and the signing secret never go to the browser.
+      const agents = (await home.listAgents()).map((agent) => {
+        const { wake_secret: _s, wake_owner_key: _k, wake_headers_json: h, ...a } = agent;
+        return { ...a, wake_headers: maskedWakeHeaders(h), wake_key: maskedWakeKey(agent) };
+      });
       return json({ agents, origin: url.origin });
     }
     if (method === "POST") {

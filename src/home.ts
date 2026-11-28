@@ -27,7 +27,8 @@ export interface Agent {
   wake_method: WakeMethod;
   wake_url: string | null;
   wake_headers_json: string | null; // extra headers the receiving service needs, e.g. its own bearer token
-  wake_secret: string | null; // our signing secret, shared with the agent
+  wake_secret: string | null; // signs each wake-up: Tack's own, shared with the agent, or the key the owner pasted
+  wake_owner_key: 0 | 1; // 1 when wake_secret is the owner's key, which also goes out as Authorization: Bearer
   created_at: number;
   last_seen_at: number | null;
 }
@@ -114,6 +115,8 @@ async function newTokenPair() {
   return { access, refresh, accessHash: await sha256Hex(access), refreshHash: await sha256Hex(refresh) };
 }
 
+const AGENT_COLUMNS = "id, name, connects_via, wake_method, wake_url, wake_headers_json, wake_secret, wake_owner_key, created_at, last_seen_at";
+
 export const PRIMARY_AGENT = "primary";
 /** The installing agent's name until it gives one, or the person renames it. */
 export const DEFAULT_AGENT_NAME = "Your agent";
@@ -127,6 +130,7 @@ export class Home extends DurableObject<Env> {
     this.sql.exec(SCHEMA);
     const agentColumns = this.sql.exec("PRAGMA table_info(agents)").toArray().map((c) => c.name);
     if (!agentColumns.includes("oauth_client_id")) this.sql.exec("ALTER TABLE agents ADD COLUMN oauth_client_id TEXT");
+    if (!agentColumns.includes("wake_owner_key")) this.sql.exec("ALTER TABLE agents ADD COLUMN wake_owner_key INTEGER NOT NULL DEFAULT 0");
   }
 
   private one<T>(query: string, ...args: unknown[]): T | null {
@@ -206,19 +210,14 @@ export class Home extends DurableObject<Env> {
   }
 
   getAgent(id: string): Agent | null {
-    return this.one<Agent>(
-      "SELECT id, name, connects_via, wake_method, wake_url, wake_headers_json, wake_secret, created_at, last_seen_at FROM agents WHERE id = ?",
-      id,
-    );
+    return this.one<Agent>(`SELECT ${AGENT_COLUMNS} FROM agents WHERE id = ?`, id);
   }
 
   listAgents(): Agent[] {
-    return this.all<Agent>(
-      "SELECT id, name, connects_via, wake_method, wake_url, wake_headers_json, wake_secret, created_at, last_seen_at FROM agents ORDER BY created_at",
-    );
+    return this.all<Agent>(`SELECT ${AGENT_COLUMNS} FROM agents ORDER BY created_at`);
   }
 
-  updateAgent(id: string, patch: Partial<Pick<Agent, "name" | "connects_via" | "wake_method" | "wake_url" | "wake_headers_json" | "wake_secret">>) {
+  updateAgent(id: string, patch: Partial<Pick<Agent, "name" | "connects_via" | "wake_method" | "wake_url" | "wake_headers_json" | "wake_secret" | "wake_owner_key">>) {
     const fields = Object.entries(patch).filter(([, v]) => v !== undefined);
     if (!fields.length) return this.getAgent(id);
     this.sql.exec(
