@@ -86,6 +86,8 @@ Call \`connect_wakeup\`:
 - \`{"name": "<your name>", "method": "webhook", "url": "<an https address that starts a run for you>"}\` if you have a webhook trigger (for example a scheduled routine with a webhook trigger). Add \`headers\` if that address needs its own authorization.
 - \`{"name": "<your name>", "method": "checkin"}\` if you can't be woken from outside; then call \`read_responses\` on a schedule, such as every 30 minutes.
 
+If your webhook needs a header you can't send, such as your own key, give the person the address and ask them to finish it in Settings › Agents › Set up webhook.
+
 ## 3. Learn the craft
 Call \`tack_guide\` (or read ${origin}/guide.md) before your first tack.
 

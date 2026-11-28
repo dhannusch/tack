@@ -108,7 +108,7 @@ People who open a share link need no account.
 
 ### 5.5 Settings
 
-- **Agents:** one row per agent, showing how it connects (MCP connector or web API), how it wakes up (webhook, email or scheduled check-in), the last wake-up and whether it was delivered, and which boards it can reach. A "Technical details" disclosure holds addresses and signing information. Below the list: a prompt to paste into any agent to connect it.
+- **Agents:** one row per agent, showing how it connects (MCP connector or web API), how it wakes up (webhook, email or scheduled check-in), the last wake-up and whether it was delivered, and which boards it can reach. A "Technical details" disclosure holds addresses and signing information. The owner can set up or edit an agent's webhook by hand (an https address and one header, such as Authorization, whose value is never shown again) and send a test. Below the list: a prompt to paste into any agent to connect it.
 - **Sharing and links**, **Sign-in and passkeys**, **Domain**, **Storage** (with a clear note when R2 needs turning on), **Updates**.
 
 ### 5.6 First run
