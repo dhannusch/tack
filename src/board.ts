@@ -470,7 +470,7 @@ export class Board extends DurableObject<Env> {
     const rows = this.all<ResponseRow>(`SELECT * FROM responses WHERE ${where} ORDER BY id LIMIT ?`, ...args, Math.min(opts.limit ?? 50, 200));
     const fresh = rows.filter((r) => !r.picked_up_at).map((r) => r.id);
     if (fresh.length) {
-      this.sql.exec(`UPDATE responses SET picked_up_at = ?, picked_up_by = ? WHERE id IN (${fresh.map(() => "?").join(",")})`, now(), actor.name, ...fresh);
+      this.sql.exec("UPDATE responses SET picked_up_at = ?, picked_up_by = ? WHERE id IN (SELECT value FROM json_each(?))", now(), actor.name, JSON.stringify(fresh));
       this.log(actor, fresh.length === 1 ? "picked up a response" : `picked up ${fresh.length} responses`, null);
       await this.changed(actor);
     }
@@ -799,7 +799,7 @@ export class Board extends DurableObject<Env> {
     const agent = await homeStub(this.env).getAgent(agentId);
     const method = agent?.wake_method ?? "checkin";
     const ids = pending.map((p) => p.id);
-    const mark = (note: string) => this.sql.exec(`UPDATE responses SET delivery_note = ? WHERE id IN (${ids.map(() => "?").join(",")})`, note, ...ids);
+    const mark = (note: string) => this.sql.exec("UPDATE responses SET delivery_note = ? WHERE id IN (SELECT value FROM json_each(?))", note, JSON.stringify(ids));
     if (method !== "webhook" || !agent?.wake_url) {
       mark(method === "none" ? "manual" : "checkin");
       return;
@@ -822,14 +822,14 @@ export class Board extends DurableObject<Env> {
     const attempts = d.attempts + 1;
     if (result.ok) {
       this.sql.exec("UPDATE deliveries SET status = 'delivered', attempts = ?, delivered_at = ?, last_error = NULL WHERE id = ?", attempts, now(), deliveryId);
-      this.sql.exec(`UPDATE responses SET delivered_at = ?, delivery_note = 'webhook' WHERE id IN (${ids.map(() => "?").join(",")})`, now(), ...ids);
+      this.sql.exec("UPDATE responses SET delivered_at = ?, delivery_note = 'webhook' WHERE id IN (SELECT value FROM json_each(?))", now(), JSON.stringify(ids));
       this.log({ kind: "owner", id: "system", name: "Tack" }, `woke ${agent!.name} by webhook`, rows[0]?.tack_id ?? null);
     } else if (attempts >= RETRY_MS.length || !agent) {
       this.sql.exec("UPDATE deliveries SET status = 'failed', attempts = ?, last_error = ? WHERE id = ?", attempts, result.error ?? null, deliveryId);
-      this.sql.exec(`UPDATE responses SET delivery_note = 'failed' WHERE id IN (${ids.map(() => "?").join(",")})`, ...ids);
+      this.sql.exec("UPDATE responses SET delivery_note = 'failed' WHERE id IN (SELECT value FROM json_each(?))", JSON.stringify(ids));
     } else {
       this.sql.exec("UPDATE deliveries SET attempts = ?, next_at = ?, last_error = ? WHERE id = ?", attempts, now() + RETRY_MS[attempts - 1], result.error ?? null, deliveryId);
-      this.sql.exec(`UPDATE responses SET delivery_note = 'retrying' WHERE id IN (${ids.map(() => "?").join(",")})`, ...ids);
+      this.sql.exec("UPDATE responses SET delivery_note = 'retrying' WHERE id IN (SELECT value FROM json_each(?))", JSON.stringify(ids));
     }
     await this.changed({ kind: "owner", id: "system", name: "Tack" }, rows[0]?.tack_id, { quiet: true });
   }
