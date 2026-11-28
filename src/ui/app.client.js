@@ -71,6 +71,7 @@
     pulse: '<svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12h4l3-7 4 14 3-7h2"></path></svg>',
     check: '<svg viewBox="0 0 24 24"><path d="M5 12l4 4L19 7"></path></svg>',
     gear: '<svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h9M17 7h3M4 12h3M11 12h9M4 17h11M19 17h1"></path><circle cx="15" cy="7" r="2"></circle><circle cx="9" cy="12" r="2"></circle><circle cx="17" cy="17" r="2"></circle></svg>',
+    trash: '<svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3"></path></svg>',
     pencil: '<svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20h4L19 9l-4-4L4 16v4z"></path><path d="M13.5 6.5l4 4"></path></svg>',
     open: '<svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M14 4h6v6M20 4l-9 9M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5"></path></svg>',
   };
@@ -286,11 +287,11 @@
           <div class="crumb">${C.owner ? `<a href="/">Boards</a><span aria-hidden="true">/</span>` : `${I.pin}`}<b>${esc(b.title)}</b></div>
           <div class="who">${presenceHTML(snap.presence)}</div>
           <button class="btn" id="actBtn" aria-pressed="${activityOpen}">${I.pulse}<span>Activity</span></button>
-          ${C.owner ? `<button class="btn primary" id="shareBtn">Share</button>` : ""}
+        ${C.owner ? `<button class="btn primary" id="shareBtn">Share</button>` : ""}
         </header>
         <div class="boardwrap">
           <div class="boardbody">
-            <div class="bhead"><div class="titlerow"><h1 id="btitle">${esc(b.title)}</h1>${C.owner ? `<button class="btn ghost icon" id="renameBoard" aria-label="Rename board" title="Rename board">${I.pencil}</button>` : ""}</div>${b.description ? `<p>${esc(b.description)}</p>` : ""}
+            <div class="bhead"><div class="titlerow"><h1 id="btitle">${esc(b.title)}</h1>${C.owner ? `<button class="btn ghost icon" id="renameBoard" aria-label="Rename board" title="Rename board">${I.pencil}</button><button class="btn ghost icon" id="deleteBoard" aria-label="Delete board" title="Delete board">${I.trash}</button>` : ""}</div>${b.description ? `<p>${esc(b.description)}</p>` : ""}
               ${working ? `<div class="status" style="margin-top:10px"><span class="dots"><i></i><i></i><i></i></span>${esc(working.name)} is working on this board</div>` : ""}</div>
             ${asks.length ? `<section class="sec" aria-label="Needs you"><h2>Needs you <span>${asks.length}</span></h2><div class="grid">${asks.map((t) => cardHTML(t, canRespond)).join("")}</div></section>` : ""}
             ${sections.map((s) => block(s, rest.filter((t) => t.section === s))).join("")}
@@ -308,6 +309,16 @@
       const keepAct = () => { try { localStorage.setItem("tack:activity", activityOpen ? "1" : "0"); } catch {} };
       ab.onclick = () => { activityOpen = !activityOpen; keepAct(); render(); };
       document.getElementById("closeAct").onclick = () => { activityOpen = false; keepAct(); render(); };
+      const db = document.getElementById("deleteBoard");
+      if (db) db.onclick = async () => {
+        if (!db.dataset.sure) {
+          db.dataset.sure = "1"; db.classList.remove("icon"); db.classList.add("danger");
+          db.textContent = snap.tacks.length ? `Delete "${b.title}" and its ${plural(snap.tacks.length, "tack", "tacks")}? Press again` : `Delete "${b.title}"? Press again`;
+          setTimeout(() => { if (document.body.contains(db)) render(); }, 5000);
+          return;
+        }
+        try { await api(`/ui/b/${C.boardId}`, { method: "DELETE" }); location.href = "/"; } catch (e) { toast(e.message); }
+      };
       const rb = document.getElementById("renameBoard");
       if (rb) rb.onclick = () => inlineRename(document.getElementById("btitle"), b.title, (title) => api(`/ui/b/${C.boardId}`, { method: "PATCH", body: { title } }), render);
       const sb = document.getElementById("shareBtn");
@@ -344,6 +355,7 @@
           <a class="btn icon ghost" ${cur.next ? `href="${tackHref(cur.next)}"` : 'aria-disabled="true" style="opacity:.35;pointer-events:none"'} aria-label="Next tack">${I.next}</a></div>`}
         <div class="who">${presenceHTML(cur.presence)}</div>
         ${cur.content_url ? `<a class="btn ghost icon" href="${esc(cur.content_url)}" target="_blank" rel="noopener" aria-label="Open on its own">${I.open}</a>` : ""}
+          ${C.owner ? `<button class="btn ghost icon" id="removeTack" aria-label="Remove tack" title="Remove tack">${I.trash}</button>` : ""}
         ${C.owner ? `<button class="btn primary" id="shareBtn">Share</button>` : ""}
       </header>`;
       if (full || !frame) {
@@ -353,6 +365,15 @@
         app.querySelector(".top").outerHTML = header;
       }
       renderPanel();
+      const rt = document.getElementById("removeTack");
+      if (rt) rt.onclick = async () => {
+        if (!rt.dataset.sure) {
+          rt.dataset.sure = "1"; rt.classList.remove("icon"); rt.style.color = "var(--bad)"; rt.textContent = "Remove this tack? Press again";
+          setTimeout(() => { if (document.body.contains(rt)) { delete rt.dataset.sure; rt.classList.add("icon"); rt.style.color = ""; rt.innerHTML = I.trash; } }, 5000);
+          return;
+        }
+        try { await api(`/ui/b/${C.boardId}/t/${C.tackId}`, { method: "DELETE" }); location.href = boardHref(); } catch (e) { toast(e.message); }
+      };
       const sb = document.getElementById("shareBtn");
       if (sb) sb.onclick = () => openShare({ tackId: C.tackId });
     };

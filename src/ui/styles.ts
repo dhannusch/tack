@@ -103,6 +103,7 @@ button { font: inherit; color: inherit; }
 .empty h2 { display: block; color: var(--fg); margin: 14px 0 6px; font-size: 20px; letter-spacing: -.02em; }
 .titlerow { display: flex; align-items: center; gap: 6px; }
 .titlerow .btn { color: var(--mut); }
+.titlerow .btn.danger { color: var(--bad); font-size: 13px; }
 .rename { font: inherit; font-size: inherit; font-weight: inherit; letter-spacing: inherit; color: var(--fg); background: var(--surf); border: 1px solid var(--line); border-radius: 10px; padding: 2px 10px; min-width: 0; width: min(100%, 520px); }
 .rename:focus { outline: 2px solid var(--sig); outline-offset: 1px; }
 .bhead .rename { font-size: 30px; font-weight: 600; letter-spacing: -.025em; }
