@@ -2,6 +2,7 @@ import { WorkerEntrypoint } from "cloudflare:workers";
 import { type Env, HttpError, json, homeStub, boardStub, safeEqual, expiryFrom, OWNER } from "./util";
 import { type Actor, transferTack } from "./board";
 import { PRIMARY_AGENT } from "./home";
+import { maskedWakeHeaders, sendTestWake, wakeSettings } from "./wake";
 import { handleMcp } from "./mcp";
 import { handleOAuth } from "./oauth";
 import { OPS, runOp } from "./ops";
@@ -176,7 +177,9 @@ async function uiApi(request: Request, env: Env, url: URL): Promise<Response> {
     const home = homeStub(env);
     if (method === "GET") {
       await home.ensurePrimary();
-      return json({ agents: (await home.listAgents()).map(({ wake_secret: _s, ...a }) => a), origin: url.origin });
+      // Header values and the signing secret never go to the browser.
+      const agents = (await home.listAgents()).map(({ wake_secret: _s, wake_headers_json: h, ...a }) => ({ ...a, wake_headers: maskedWakeHeaders(h) }));
+      return json({ agents, origin: url.origin });
     }
     if (method === "POST") {
       const body = await request.json() as { name?: string; connects_via?: "mcp" | "api" };
@@ -193,6 +196,17 @@ async function uiApi(request: Request, env: Env, url: URL): Promise<Response> {
   }
   if (agentDel && owner && method === "DELETE") {
     await homeStub(env).deleteAgent(agentDel[1]);
+    return json({ ok: true });
+  }
+  // The owner finishes an agent's webhook: PATCH saves it, POST .../test sends a test with the form's values, unsaved.
+  const wake = path.match(/^\/ui\/agents\/([a-z0-9]+)\/wake(\/test)?$/);
+  if (wake && owner && method === (wake[2] ? "POST" : "PATCH")) {
+    const home = homeStub(env);
+    const agent = await home.getAgent(wake[1]);
+    if (!agent) return json({ error: "That agent isn't connected anymore" }, 404);
+    const next = wakeSettings(agent, await request.json());
+    if (wake[2]) return json(next.wake_url ? await sendTestWake({ ...agent, ...next }) : { ok: false, error: "Checks in doesn't use a webhook, so there's nothing to test" });
+    await home.updateAgent(agent.id, next);
     return json({ ok: true });
   }
   if (path === "/ui/shares" && owner && method === "POST") {

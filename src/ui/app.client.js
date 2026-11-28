@@ -937,6 +937,55 @@
   }
 
   // ---- settings ------------------------------------------------------------------------------
+  // Finishing an agent's webhook by hand, for when its service needs a key the agent can't pass on.
+  // Header values only go one way: an empty value keeps the stored one, which Tack never shows again.
+  function wakeSheet(agent, wake, onSaved) {
+    const { scrim, close } = openSheet({ center: true });
+    const h = agent.wake_headers[0];
+    let mode = agent.wake_method === "webhook" ? "webhook" : "checkin";
+    scrim.innerHTML = `<form class="sheet" role="dialog" aria-label="How ${esc(agent.name)} wakes up">${sheetHead(`How ${agent.name} wakes up`)}
+      <div><div class="seg" role="group" aria-label="How it wakes up" style="grid-template-columns:repeat(2,minmax(0,1fr))">${["webhook", "checkin"].map((m) => `<button type="button" data-mode="${m}">${wake[m][0]}</button>`).join("")}</div>
+        <p class="mut" id="wakeHint" style="margin:8px 0 0;font-size:12.5px"></p></div>
+      <div id="hookFields" style="display:flex;flex-direction:column;gap:14px">
+        <div><label class="lbl" for="wakeUrl">Webhook address</label><input class="field" id="wakeUrl" type="url" inputmode="url" placeholder="https://" autocomplete="off" spellcheck="false" value="${esc(agent.wake_url || "")}"></div>
+        <div><label class="lbl" for="hdrName">Header <span>(only if its service asks for one)</span></label><input class="field" id="hdrName" autocomplete="off" spellcheck="false" value="${esc(h ? h.name : "Authorization")}"></div>
+        <div><label class="lbl" for="hdrValue">Value</label><input class="field" id="hdrValue" autocomplete="off" spellcheck="false" placeholder="${h ? `Leave empty to keep ${esc(h.value)}` : "Bearer <key>"}">
+          <p class="mut" style="margin:6px 0 0;font-size:12.5px">Tack keeps the value to itself and never shows it again.</p></div>
+        <div class="testrow"><button type="button" class="btn" id="testWake">Send a test</button><span id="testResult" role="status"></span></div>
+      </div>
+      <div class="sheetfoot"><button type="button" class="btn" data-close>Cancel</button><button class="btn primary" type="submit">Save</button></div></form>`;
+    const $ = (id) => scrim.querySelector(id);
+    const setMode = (m) => {
+      mode = m;
+      scrim.querySelectorAll("[data-mode]").forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.mode === m)));
+      $("#hookFields").hidden = m !== "webhook";
+      $("#wakeHint").textContent = wake[m][1];
+    };
+    setMode(mode);
+    scrim.querySelectorAll("[data-mode]").forEach((b) => (b.onclick = () => setMode(b.dataset.mode)));
+    (mode === "webhook" ? $("#wakeUrl") : scrim.querySelector(`[data-mode="checkin"]`)).focus();
+    const form = () => ({ method: mode, url: $("#wakeUrl").value.trim(), header: { name: $("#hdrName").value.trim(), value: $("#hdrValue").value.trim() } });
+    $("#testWake").onclick = async () => {
+      const btn = $("#testWake"), out = $("#testResult");
+      btn.disabled = true; out.className = "mut"; out.textContent = "Sending…";
+      try {
+        const r = await api(`/ui/agents/${agent.id}/wake/test`, { method: "POST", body: form() });
+        out.className = r.ok ? "ok" : "bad";
+        out.textContent = r.ok ? `Delivered. It answered ${r.status}.` : r.status ? `Not delivered. It answered ${r.status}.` : `Not delivered. ${r.error}`;
+      } catch (e) { out.className = "bad"; out.textContent = e.message; }
+      btn.disabled = false;
+    };
+    scrim.querySelector("form").onsubmit = async (e) => {
+      e.preventDefault();
+      const submit = scrim.querySelector("[type=submit]");
+      submit.disabled = true;
+      try {
+        await api(`/ui/agents/${agent.id}/wake`, { method: "PATCH", body: form() });
+        close(); toast(mode === "webhook" ? "Webhook saved" : `${agent.name} checks in now`); onSaved();
+      } catch (err) { submit.disabled = false; toast(err.message); }
+    };
+  }
+
   async function settingsPage() {
     let newKey = null;
     const wake = {
@@ -960,8 +1009,10 @@
               ${a.id !== "primary" ? `<button class="btn" data-del="${a.id}">Disconnect</button>` : ""}</div>
             <div class="facts">
               <div class="fact"><span class="k">How it connects</span><span class="v">${a.connects_via === "api" ? "Web API" : "MCP connector"}</span><span class="d">${a.id === "primary" ? "The agent that installed Tack. It uses the install key." : "It has its own key, which you can revoke here."}</span></div>
-              <div class="fact"><span class="k">How it wakes up</span><span class="v">${esc((wake[a.wake_method] || wake.checkin)[0])}</span><span class="d">${esc((wake[a.wake_method] || wake.checkin)[1])}</span></div>
-              ${a.wake_url ? `<div class="fact"><span class="k">Webhook address</span><span class="v mono" style="font-size:12px;word-break:break-all">${esc(a.wake_url.replace(/(\/\/[^/]+\/).{0,}(.{8})$/, "$1…$2"))}</span><span class="d">Signed with a secret only Tack and your agent know.</span></div>` : ""}
+              <div class="fact"><span class="k">How it wakes up</span><span class="v">${esc((wake[a.wake_method] || wake.checkin)[0])}</span><span class="d">${esc((wake[a.wake_method] || wake.checkin)[1])}</span>
+                <button class="linkbtn" data-wake="${a.id}">${a.wake_method === "webhook" ? "Edit webhook" : "Set up webhook"}</button></div>
+              ${a.wake_method === "webhook" && a.wake_url ? `<div class="fact"><span class="k">Webhook address</span><span class="v mono" style="font-size:12px;word-break:break-all">${esc(a.wake_url.replace(/(\/\/[^/]+\/).{0,}(.{8})$/, "$1…$2"))}</span>
+                ${a.wake_headers.map((h) => `<span class="d mono" style="font-size:11.5px;word-break:break-all">${esc(h.name)}: ${esc(h.value)}</span>`).join("")}<span class="d">Signed with a secret only Tack and your agent know.</span></div>` : ""}
             </div></section>`).join("")}
           <section style="border-radius:16px;background:var(--soft);padding:18px;display:flex;flex-direction:column;gap:10px" aria-label="Connect another agent">
             <h2 style="margin:0;font-size:15px">Connect another agent</h2>
@@ -981,6 +1032,7 @@
         const a = agents.find((x) => x.id === b.dataset.rename);
         inlineRename(app.querySelector(`[data-name="${a.id}"]`), a.name, (name) => api(`/ui/agents/${a.id}`, { method: "PATCH", body: { name } }), render, 60);
       }));
+      app.querySelectorAll("[data-wake]").forEach((b) => (b.onclick = () => wakeSheet(agents.find((x) => x.id === b.dataset.wake), wake, render)));
       app.querySelectorAll("[data-del]").forEach((b) => (b.onclick = async () => { if (b.dataset.sure) { await api(`/ui/agents/${b.dataset.del}`, { method: "DELETE" }); render(); } else { b.dataset.sure = "1"; b.textContent = "Press again to disconnect"; } }));
       app.querySelectorAll("[data-revoke]").forEach((b) => (b.onclick = async () => { await api(`/ui/shares/${b.dataset.revoke}`, { method: "DELETE" }); toast("Link revoked"); render(); }));
       app.querySelectorAll("[data-mode]").forEach((b) => (b.onclick = () => {
