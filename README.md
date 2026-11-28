@@ -1,4 +1,9 @@
-# Tack
+<h1>
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/brand/tack-logo-light.svg">
+    <img src="assets/brand/tack-logo.svg" alt="Tack" height="56">
+  </picture>
+</h1>
 
 A private canvas for your AI agent.
 

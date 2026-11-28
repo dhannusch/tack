@@ -46,7 +46,7 @@ button { font: inherit; color: inherit; }
 /* app frame */
 .app { display: flex; min-height: 100dvh; }
 .side { width: 248px; flex: none; background: var(--side); box-shadow: inset -1px 0 0 var(--line); padding: 16px 12px; display: flex; flex-direction: column; gap: 18px; position: sticky; top: 0; height: 100dvh; overflow-y: auto; }
-.brand { display: flex; align-items: center; gap: 9px; padding: 2px 8px; font-weight: 600; font-size: 15px; letter-spacing: -.01em; }
+.brand { display: flex; align-items: center; gap: 8px; padding: 2px 8px; font-weight: 600; font-size: 17px; letter-spacing: -.045em; }
 .nav { display: flex; align-items: center; gap: 10px; padding: 7px 10px; border-radius: 8px; font-size: 13.5px; min-height: 34px; }
 .nav:hover { background: var(--soft); }
 .nav.on { background: var(--soft); font-weight: 500; }

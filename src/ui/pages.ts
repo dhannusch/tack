@@ -8,7 +8,7 @@ import CLIENT_JS from "./app.client.js";
 const FONTS = `<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600&family=Geist+Mono:wght@400;500&display=swap">`;
 
-const FAVICON = `data:image/svg+xml,${encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20"><circle cx="10" cy="7.5" r="5.5" fill="#0d0d0d"/><path d="M10 13v6" stroke="#0d0d0d" stroke-width="2" stroke-linecap="round"/></svg>')}`;
+const FAVICON = `data:image/svg+xml,${encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><style>.i{fill:#0d0d0d}@media (prefers-color-scheme:dark){.i{fill:#ededed}}</style><path class="i" fill-rule="evenodd" opacity=".3" d="M3 9a6 6 0 1 0 12 0a6 6 0 1 0 -12 0ZM1 7a6 6 0 1 0 12 0a6 6 0 1 0 -12 0Z"/><circle class="i" cx="7" cy="7" r="6"/></svg>')}`;
 
 interface PageConfig {
   page: "home" | "board" | "tack" | "settings";
@@ -65,7 +65,7 @@ export function tackPage(o: { boardId: string; tackId: string; share?: string; v
   return page("Tack", { page: "tack", ...o });
 }
 
-const PIN = `<svg viewBox="0 0 20 20" width="22" height="22" aria-hidden="true"><circle cx="10" cy="7.5" r="5.5" fill="currentColor"></circle><path d="M10 13v6" stroke="currentColor" stroke-width="2" stroke-linecap="round"></path></svg>`;
+const PIN = `<svg viewBox="0 0 64 64" width="28" height="28" aria-hidden="true"><defs><mask id="tk-gloss" maskUnits="userSpaceOnUse" x="0" y="0" width="64" height="64"><rect width="64" height="64" fill="#fff"/><path d="M17.25 24.72A12.5 12.5 0 0 1 26.83 16.69" fill="none" stroke="#000" stroke-width="4.5" stroke-linecap="round"/></mask></defs><path fill="currentColor" fill-rule="evenodd" opacity=".22" d="M16 35a19 19 0 1 0 38 0a19 19 0 1 0 -38 0ZM10 29a19 19 0 1 0 38 0a19 19 0 1 0 -38 0Z"/><circle cx="29" cy="29" r="19" fill="currentColor" mask="url(#tk-gloss)"/></svg>`;
 
 export function messagePage(title: string, body: string, status = 404): Response {
   return page(title, null, `<div class="signin"><div>${PIN}<h1>${esc(title)}</h1><p>${esc(body)}</p></div></div>`, status);

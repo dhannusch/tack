@@ -45,7 +45,7 @@
   const plural = (n, one, many) => n + " " + (n === 1 ? one : many);
 
   const I = {
-    pin: '<svg viewBox="0 0 20 20" width="18" height="18" aria-hidden="true"><circle cx="10" cy="7.5" r="5.5" fill="currentColor"></circle><path d="M10 13v6" stroke="currentColor" stroke-width="2" stroke-linecap="round"></path></svg>',
+    pin: '<svg viewBox="0 0 64 64" width="20" height="20" aria-hidden="true"><defs><mask id="tk-gloss" maskUnits="userSpaceOnUse" x="0" y="0" width="64" height="64"><rect width="64" height="64" fill="#fff"/><path d="M17.25 24.72A12.5 12.5 0 0 1 26.83 16.69" fill="none" stroke="#000" stroke-width="4.5" stroke-linecap="round"/></mask></defs><path fill="currentColor" fill-rule="evenodd" opacity=".22" d="M16 35a19 19 0 1 0 38 0a19 19 0 1 0 -38 0ZM10 29a19 19 0 1 0 38 0a19 19 0 1 0 -38 0Z"/><circle cx="29" cy="29" r="19" fill="currentColor" mask="url(#tk-gloss)"/></svg>',
     back: '<svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M15 6l-6 6 6 6"></path></svg>',
     next: '<svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 6l6 6-6 6"></path></svg>',
     plus: '<svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"></path></svg>',
@@ -97,7 +97,7 @@
     let boards = [];
     try { boards = (await api("/ui/home")).boards; } catch {}
     return `<nav class="side" aria-label="Boards">
-      <a class="brand" href="/">${I.pin}Tack</a>
+      <a class="brand" href="/">${I.pin}tack</a>
       <div style="display:flex;flex-direction:column;gap:2px">
         <div class="navlabel">Boards</div>
         ${boards.map((b) => `<a class="nav${b.id === activeId ? " on" : ""}" href="/b/${b.id}"><span class="grow">${esc(b.title)}</span>${b.needs_you ? `<span class="chip inv" style="padding:2px 7px">${b.needs_you}</span>` : b.working ? `<span class="dots" title="${esc(b.working)}"><i></i><i></i><i></i></span>` : ""}</a>`).join("")}
@@ -482,7 +482,7 @@
         return `<div class="cover" aria-hidden="true">${items.map((it, i) => `<div class="tile${i % 3 === 0 ? " ink" : ""}"${i === 0 && items.length < 5 ? ' style="grid-row:span 2"' : ""}>${esc(it.title)}</div>`).join("")}</div>`;
       };
       app.innerHTML = `<div class="main">
-        <header class="top"><a class="crumb brand" href="/" style="color:var(--fg);font-size:15px">${I.pin}<b>Tack</b></a>
+        <header class="top"><a class="crumb brand" href="/" style="color:var(--fg);font-size:15px">${I.pin}<b>tack</b></a>
           <a class="btn" href="/settings">Settings</a><button class="btn primary" id="newBoard">${I.plus}New board</button></header>
         <div class="page">
           ${needs.length ? `<section class="sec" aria-label="Needs you"><h2>Needs you <span>${needs.reduce((a, b) => a + b.needs_you, 0)}</span></h2>
