@@ -1,6 +1,6 @@
 {
   "name": "tack",
-  "version": "0.1.5",
+  "version": "0.1.6",
   "private": true,
   "description": "A private canvas for your AI agent. Pages, decks, dashboards and small apps your agent tacks up, on your own Cloudflare account.",
   "license": "MIT",
