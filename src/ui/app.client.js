@@ -228,9 +228,13 @@
       ? `<a role="menuitem" href="${esc(it.href)}" target="_blank" rel="noopener" data-i="${i}">${it.icon}${esc(it.label)}</a>`
       : `<button role="menuitem" type="button" data-i="${i}"${it.danger ? ' class="danger"' : ""}>${it.icon}${esc(it.label)}</button>`).join("");
     document.body.appendChild(m);
-    const r = btn.getBoundingClientRect();
-    m.style.top = `${Math.min(r.bottom + 6, innerHeight - m.offsetHeight - 8)}px`;
-    m.style.right = `${Math.max(8, innerWidth - r.right)}px`;
+    // It follows its button when the page scrolls, and goes away with it.
+    const place = () => {
+      if (!document.body.contains(btn)) { close(); return; }
+      const r = btn.getBoundingClientRect();
+      m.style.top = `${Math.min(r.bottom + 6, innerHeight - m.offsetHeight - 8)}px`;
+      m.style.right = `${Math.max(8, innerWidth - r.right)}px`;
+    };
     const outside = (e) => { if (!m.contains(e.target) && !btn.contains(e.target)) close(); };
     const key = (e) => {
       const els = [...m.querySelectorAll("[role=menuitem]")], i = els.indexOf(document.activeElement);
@@ -241,12 +245,15 @@
     const close = () => {
       m.remove(); btn.setAttribute("aria-expanded", "false"); closeMenu = null;
       document.removeEventListener("pointerdown", outside, true); document.removeEventListener("keydown", key, true);
+      removeEventListener("scroll", place, true); removeEventListener("resize", place);
     };
     close.btn = btn;
     closeMenu = close;
     m.onclick = (e) => { const el = e.target.closest("[data-i]"); if (!el) return; close(); const it = items[el.dataset.i]; if (it.run) it.run(); };
     document.addEventListener("pointerdown", outside, true);
     document.addEventListener("keydown", key, true);
+    addEventListener("scroll", place, true); addEventListener("resize", place);
+    place();
     btn.setAttribute("aria-expanded", "true");
     m.querySelector("[role=menuitem]").focus({ preventScroll: true });
   }
