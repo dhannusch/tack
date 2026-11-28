@@ -70,6 +70,18 @@ An agent whose MCP client supports OAuth needs no key. Add the MCP server URL `h
 
 Run the same install again. It replaces the code and keeps the person's boards, agents, links and secret.
 
+**Keep the admin key somewhere that lasts**, such as your connector settings or saved memory, not a scratch file. You need it to update Tack and to make sign-in links.
+
+### Checking for updates
+
+If you can run tasks on a schedule, set up a weekly check:
+
+1. Read the running version from `https://tack.<subdomain>.workers.dev/health` (`{"ok":true,"version":"0.1.0"}`).
+2. Read the latest version from `https://github.com/dhannusch/tack/releases/latest/download/manifest.json` (its `version` field).
+3. If they differ, tell the person a Tack update is ready, link the release notes at `https://github.com/dhannusch/tack/releases/latest`, and ask before updating. Don't update without their yes.
+
+Asking first matters. An update replaces the code that holds the person's boards, so they should choose when it happens.
+
 ## Removing
 
 Delete the `tack` and `tack-content` Workers in the Cloudflare dashboard. That deletes all boards. Ask the person first.
