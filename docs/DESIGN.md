@@ -108,7 +108,7 @@ People who open a share link need no account.
 
 ### 5.5 Settings
 
-- **Agents:** one row per agent, showing how it connects (MCP connector or web API), how it wakes up (webhook, email or scheduled check-in), the last wake-up and whether it was delivered, and which boards it can reach. A "Technical details" disclosure holds addresses and signing information. The owner can set up or edit an agent's webhook by hand (an https address and one header, such as Authorization, whose value is never shown again) and send a test. Below the list: a prompt to paste into any agent to connect it.
+- **Agents:** one row per agent, showing how it connects (MCP connector or web API), how it wakes up (webhook, email or scheduled check-in), the last wake-up and whether it was delivered, and which boards it can reach. A "Technical details" disclosure holds addresses and signing information. When an agent's webhook needs a key it can't pass on, the agent sends only the address (`connect_wakeup` with `needs_key`), and home, boards and Settings ask the owner to paste the key once. The owner can also set up or edit a webhook by hand: an https address, the key, and optionally one header of their own. Keys and header values are never shown again. Saving sends a test wake-up and keeps the webhook only if its service answers. Below the list: a prompt to paste into any agent to connect it.
 - **Sharing and links**, **Sign-in and passkeys**, **Domain**, **Storage** (with a clear note when R2 needs turning on), **Updates**.
 
 ### 5.6 First run
@@ -344,10 +344,10 @@ Rules:
 
 - **Batching.** Responses within 20 seconds go out as one wake-up.
 - **The message works with or without its body.** Each wake-up reads like "2 new responses on Lisbon trip. Call read_responses." Some agents receive only the fact that they were triggered, not the content.
-- **Signing.** Webhooks follow the Standard Webhooks format, with an HMAC signature, ID and timestamp, plus any authorization header the receiving service requires.
+- **Signing.** Webhooks follow the Standard Webhooks format, with an HMAC signature, ID and timestamp, and also carry a GitHub-style X-Hub-Signature-256. A key the owner pasted is the signing secret and also goes out as Authorization: Bearer. Any header the receiving service requires is added.
 - **Retries.** With backoff for up to 24 hours. Every attempt is logged and visible in Settings.
 - **Routing.** Each board can name the agent that should be woken. The default is the agent that made the board.
-- **Setup.** The agent registers its own wake-up method during install (`connect_wakeup` in setup), so the person never configures it by hand.
+- **Setup.** The agent registers its own wake-up method during install (`connect_wakeup` in setup), so the person never configures it by hand. The one exception is a key the agent can't pass on: the person pastes it once.
 
 ## 11. Security
 

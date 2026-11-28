@@ -110,6 +110,7 @@
     move: '<svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12h12M12 7l5 5-5 5M20 5v14"></path></svg>',
     up: '<svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 19V5M6 11l6-6 6 6"></path></svg>',
     down: '<svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M6 13l6 6 6-6"></path></svg>',
+    key: '<svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><circle cx="8" cy="15" r="4"></circle><path d="M11 12l8-8M16 7l3 3M14 9l2 2"></path></svg>',
   };
   const KIND = {
     page: ["Page", '<rect x="4" y="4" width="16" height="16" rx="3"></rect><path d="M8 9h8M8 13h8M8 17h5"></path>'],
@@ -149,10 +150,9 @@
   }
 
   // ---- shared chrome -----------------------------------------------------------
-  async function sidebar(activeId) {
+  function sidebar(activeId, home) {
     if (!C.owner) return "";
-    let boards = [];
-    try { boards = (await api("/ui/home")).boards; } catch {}
+    const boards = home ? home.boards : [];
     return `<nav class="side" aria-label="Boards">
       <a class="brand" href="/">${I.pin}tack</a>
       <div style="display:flex;flex-direction:column;gap:2px">
@@ -192,6 +192,45 @@
     return { scrim, close };
   }
   const sheetHead = (title, sub) => `<div class="sheethead"><div><h2>${esc(title)}</h2>${sub ? `<p class="mut">${sub}</p>` : ""}</div><button type="button" class="btn ghost icon" data-close aria-label="Close">${I.x}</button></div>`;
+
+  // ---- an agent's webhook --------------------------------------------------------------
+  const wakeFailure = (name, r) => !r.status ? `Tack couldn't reach ${name}'s webhook. Check the address and try again.`
+    : `${name}'s webhook answered ${r.status}. ${r.status === 401 || r.status === 403 ? "Check the key and try again." : r.status === 404 ? "Check the address and try again." : "Try again in a moment."}`;
+  // Saving a webhook sends a test wake-up first, and it's saved only if the agent's service answers.
+  // Otherwise `out` says what happened, with a quiet "Save anyway".
+  async function saveWebhook(agent, body, out, done) {
+    out.parentElement.hidden = false; out.className = "mut"; out.textContent = "Sending a test…";
+    try {
+      const r = await api(`/ui/agents/${agent.id}/wake`, { method: "PATCH", body });
+      if (r.saved) { done(body.anyway ? "Webhook saved" : `${agent.name} is connected`); return; }
+      out.className = "bad";
+      out.innerHTML = `${esc(wakeFailure(agent.name, r))} <button type="button" class="linkbtn" data-anyway>Save anyway</button>`;
+      out.querySelector("[data-anyway]").onclick = () => saveWebhook(agent, { ...body, anyway: true }, out, done);
+    } catch (e) { out.className = "bad"; out.textContent = e.message; }
+  }
+  // One paste: the agent sent its webhook address, and the key from its service is all that's missing.
+  function keySheet(agent, onSaved) {
+    const { scrim, close } = openSheet({ center: true });
+    scrim.innerHTML = `<form class="sheet" role="dialog" aria-label="Connect ${esc(agent.name)}">
+      ${sheetHead(`Connect ${agent.name}`, `So Tack can wake ${esc(agent.name)} the moment you respond, paste the key from its webhook.`)}
+      <div><div class="lbl">Webhook address</div><div class="addr">${esc(agent.wake_url)}</div></div>
+      <div><label class="lbl" for="wakeKey">Key</label><input class="field mono" id="wakeKey" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="Paste the key">
+        <p class="mut" style="margin:6px 0 0;font-size:12.5px">Tack keeps it to itself and never shows it again.</p></div>
+      <div class="testrow" hidden><span id="wakeResult" role="status"></span></div>
+      <div class="sheetfoot"><button type="button" class="btn" data-close>Cancel</button><button class="btn primary" type="submit">Save</button></div></form>`;
+    const key = scrim.querySelector("#wakeKey"), submit = scrim.querySelector("[type=submit]");
+    key.focus();
+    scrim.querySelector("form").onsubmit = async (e) => {
+      e.preventDefault();
+      if (!key.value.trim()) { toast("Paste the key first"); key.focus(); return; }
+      submit.disabled = true;
+      await saveWebhook(agent, { method: "webhook", url: agent.wake_url, key: key.value.trim() }, scrim.querySelector("#wakeResult"), (text) => { close(); toast(text); onSaved(); });
+      submit.disabled = false;
+    };
+  }
+  // While an agent's webhook waits for its key, home and boards say so. Opens keySheet.
+  const keyBanner = (waiting) => (waiting || []).map((a) => `<div class="keyask" role="status">${I.key}<span>${esc(a.name)}'s webhook needs its key.</span><button class="btn primary" data-connect="${a.id}">Paste key</button></div>`).join("");
+  const bindKeyButtons = (root, agents, onSaved) => root.querySelectorAll("[data-connect]").forEach((b) => (b.onclick = () => keySheet(agents.find((a) => a.id === b.dataset.connect), onSaved)));
 
   // Makes a board, or edits one's name and description.
   function boardSheet(board, onSaved) {
@@ -498,13 +537,15 @@
   // Activity verbs whose object is the tack itself: "You renamed Packing". Others already name theirs.
   const BARE_VERBS = new Set(["renamed", "removed", "archived", "restored", "updated", "changed", "edited", "moved", "responded on", "replied on"]);
   async function boardPage() {
-    let snap, side = "", activityOpen = wide() && (() => { try { const v = localStorage.getItem("tack:activity"); if (v) return v === "1"; } catch {} return true; })();
+    let snap, side = "", waiting = [], activityOpen = wide() && (() => { try { const v = localStorage.getItem("tack:activity"); if (v) return v === "1"; } catch {} return true; })();
     let drag = null, stale = false; // a card being dragged, and whether the board changed meanwhile
     const load = async () => {
       let next;
-      try { next = await Promise.all([api(`/ui/b/${C.boardId}`), sidebar(C.boardId)]); }
+      try { next = await Promise.all([api(`/ui/b/${C.boardId}`), C.owner ? api("/ui/home").catch(() => null) : null]); }
       catch (e) { app.innerHTML = `<div class="signin"><div>${I.pin}<h1>Board not found</h1><p>${esc(e.message)}</p></div></div>`; return; }
-      [snap, side] = next;
+      [snap] = next;
+      side = sidebar(C.boardId, next[1]);
+      waiting = next[1] ? next[1].waiting : [];
       // Redrawing mid-drag would drop the card out from under the pointer, so it waits for the drop.
       if (drag) { stale = true; return; }
       render();
@@ -541,6 +582,7 @@
         </header>
         <div class="boardwrap">
           <div class="boardbody">
+            ${keyBanner(waiting)}
             <div class="bhead"><div class="titlerow"><h1>${esc(b.title)}</h1>${C.owner ? `<button class="btn ghost icon" id="editBoard" aria-label="Edit board" title="Edit board">${I.pencil}</button><button class="btn ghost icon" id="deleteBoard" aria-label="Delete board" title="Delete board">${I.trash}</button>` : ""}</div>${b.description ? `<p>${esc(b.description)}</p>` : ""}
               ${working ? `<div class="status" style="margin-top:10px"><span class="dots"><i></i><i></i><i></i></span>${esc(working.name)} is working on this board</div>` : ""}</div>
             ${asks.length ? `<section class="sec" aria-label="Needs you"><div class="sechead"><h2>Needs you <span>${asks.length}</span></h2></div><div class="grid">${asks.map((t) => cardHTML(t, canRespond)).join("")}</div></section>` : ""}
@@ -557,6 +599,7 @@
       const refocus = keep && app.querySelector(keep);
       if (refocus) refocus.focus({ preventScroll: true });
       bindSidebar();
+      bindKeyButtons(app, waiting, load);
       bindCards(app, act);
       app.querySelectorAll("[data-more]").forEach((btn) => (btn.onclick = (e) => {
         e.stopPropagation();
@@ -922,6 +965,7 @@
         <header class="top"><a class="crumb brand" href="/" style="color:var(--fg);font-size:15px">${I.pin}<b>tack</b></a>
           <a class="btn" href="/settings">Settings</a><button class="btn primary" id="newBoard">${I.plus}New board</button></header>
         <div class="page">
+          ${keyBanner(data.waiting)}
           ${needs.length ? `<section class="sec" aria-label="Needs you"><h2>Needs you <span>${needs.reduce((a, b) => a + b.needs_you, 0)}</span></h2>
             <div class="grid" style="grid-template-columns:repeat(auto-fit,minmax(min(100%,320px),1fr))">${needs.map((b) => `<a class="need" href="/b/${b.id}"><span class="chip inv">${b.needs_you}</span><div style="flex:1;min-width:0"><div style="font-weight:500">${esc(b.title)}</div><div class="mut" style="font-size:12.5px">${plural(b.needs_you, "tack needs", "tacks need")} you</div></div></a>`).join("")}</div></section>` : ""}
           <section class="sec" aria-label="Boards">${data.boards.length ? `<h2>Boards <span>${data.boards.length}</span></h2>` : ""}
@@ -931,27 +975,32 @@
           ${expiring.length ? `<section class="sec" aria-label="Expiring soon"><h2>Expiring soon</h2>${expiring.map((b) => `<div class="row" style="background:none;padding:10px 0;border-radius:0;box-shadow:inset 0 -1px 0 var(--line)"><a href="/b/${b.id}">${esc(b.title)}</a><span class="mut">${until(b.expires_at)}</span></div>`).join("")}</section>` : ""}
         </div></div>`;
       document.getElementById("newBoard").onclick = () => boardSheet(null);
+      bindKeyButtons(app, data.waiting, render);
     };
     await render();
     setInterval(() => { if (!document.hidden) render(); }, 20000);
   }
 
   // ---- settings ------------------------------------------------------------------------------
-  // Finishing an agent's webhook by hand, for when its service needs a key the agent can't pass on.
-  // Header values only go one way: an empty value keeps the stored one, which Tack never shows again.
+  // How an agent wakes up, set by hand: the advanced path, for another header or for Checks in.
+  // Keys and header values only go one way: an empty field keeps the stored one, which Tack never shows again.
   function wakeSheet(agent, wake, onSaved) {
     const { scrim, close } = openSheet({ center: true });
     const h = agent.wake_headers[0];
-    let mode = agent.wake_method === "webhook" ? "webhook" : "checkin";
+    let mode = agent.wake_method === "webhook" || agent.wake_method === "needs_key" ? "webhook" : "checkin";
     scrim.innerHTML = `<form class="sheet" role="dialog" aria-label="How ${esc(agent.name)} wakes up">${sheetHead(`How ${agent.name} wakes up`)}
       <div><div class="seg" role="group" aria-label="How it wakes up" style="grid-template-columns:repeat(2,minmax(0,1fr))">${["webhook", "checkin"].map((m) => `<button type="button" data-mode="${m}">${wake[m][0]}</button>`).join("")}</div>
         <p class="mut" id="wakeHint" style="margin:8px 0 0;font-size:12.5px"></p></div>
       <div id="hookFields" style="display:flex;flex-direction:column;gap:14px">
         <div><label class="lbl" for="wakeUrl">Webhook address</label><input class="field" id="wakeUrl" type="url" inputmode="url" placeholder="https://" autocomplete="off" spellcheck="false" value="${esc(agent.wake_url || "")}"></div>
-        <div><label class="lbl" for="hdrName">Header <span>(only if its service asks for one)</span></label><input class="field" id="hdrName" autocomplete="off" spellcheck="false" value="${esc(h ? h.name : "Authorization")}"></div>
-        <div><label class="lbl" for="hdrValue">Value</label><input class="field" id="hdrValue" autocomplete="off" spellcheck="false" placeholder="${h ? `Leave empty to keep ${esc(h.value)}` : "Bearer <key>"}">
-          <p class="mut" style="margin:6px 0 0;font-size:12.5px">Tack keeps the value to itself and never shows it again.</p></div>
-        <div class="testrow"><button type="button" class="btn" id="testWake">Send a test</button><span id="testResult" role="status"></span></div>
+        <div><label class="lbl" for="wakeKey">Key <span>(if its service gave you one)</span></label><input class="field mono" id="wakeKey" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="${agent.wake_key ? `Leave empty to keep ${esc(agent.wake_key)}` : "Paste the key"}">
+          <p class="mut" style="margin:6px 0 0;font-size:12.5px">Tack sends it with each wake-up and never shows it again.</p></div>
+        <div id="hdrFields" style="display:flex;flex-direction:column;gap:14px"${h ? "" : " hidden"}>
+          <div><label class="lbl" for="hdrName">Header</label><input class="field" id="hdrName" autocomplete="off" spellcheck="false" placeholder="X-Api-Key" value="${esc(h ? h.name : "")}"></div>
+          <div><label class="lbl" for="hdrValue">Value</label><input class="field" id="hdrValue" autocomplete="off" spellcheck="false" placeholder="${h ? `Leave empty to keep ${esc(h.value)}` : ""}"></div>
+        </div>
+        ${h ? "" : `<button type="button" class="linkbtn" id="useHeader" style="align-self:flex-start;margin:-10px 0 -6px -4px">Use a different header</button>`}
+        <div class="testrow" hidden><span id="wakeResult" role="status"></span></div>
       </div>
       <div class="sheetfoot"><button type="button" class="btn" data-close>Cancel</button><button class="btn primary" type="submit">Save</button></div></form>`;
     const $ = (id) => scrim.querySelector(id);
@@ -963,26 +1012,21 @@
     };
     setMode(mode);
     scrim.querySelectorAll("[data-mode]").forEach((b) => (b.onclick = () => setMode(b.dataset.mode)));
-    (mode === "webhook" ? $("#wakeUrl") : scrim.querySelector(`[data-mode="checkin"]`)).focus();
-    const form = () => ({ method: mode, url: $("#wakeUrl").value.trim(), header: { name: $("#hdrName").value.trim(), value: $("#hdrValue").value.trim() } });
-    $("#testWake").onclick = async () => {
-      const btn = $("#testWake"), out = $("#testResult");
-      btn.disabled = true; out.className = "mut"; out.textContent = "Sending…";
-      try {
-        const r = await api(`/ui/agents/${agent.id}/wake/test`, { method: "POST", body: form() });
-        out.className = r.ok ? "ok" : "bad";
-        out.textContent = r.ok ? `Delivered. It answered ${r.status}.` : r.status ? `Not delivered. It answered ${r.status}.` : `Not delivered. ${r.error}`;
-      } catch (e) { out.className = "bad"; out.textContent = e.message; }
-      btn.disabled = false;
-    };
+    if ($("#useHeader")) $("#useHeader").onclick = () => { $("#useHeader").remove(); $("#hdrFields").hidden = false; $("#hdrName").focus(); };
+    (mode === "webhook" ? $(agent.wake_url ? "#wakeKey" : "#wakeUrl") : scrim.querySelector(`[data-mode="checkin"]`)).focus();
     scrim.querySelector("form").onsubmit = async (e) => {
       e.preventDefault();
       const submit = scrim.querySelector("[type=submit]");
+      const done = (text) => { close(); toast(text); onSaved(); };
       submit.disabled = true;
-      try {
-        await api(`/ui/agents/${agent.id}/wake`, { method: "PATCH", body: form() });
-        close(); toast(mode === "webhook" ? "Webhook saved" : `${agent.name} checks in now`); onSaved();
-      } catch (err) { submit.disabled = false; toast(err.message); }
+      if (mode === "webhook") {
+        const header = $("#hdrFields").hidden ? undefined : { name: $("#hdrName").value.trim(), value: $("#hdrValue").value.trim() };
+        await saveWebhook(agent, { method: "webhook", url: $("#wakeUrl").value.trim(), key: $("#wakeKey").value.trim(), header }, $("#wakeResult"), done);
+      } else {
+        try { await api(`/ui/agents/${agent.id}/wake`, { method: "PATCH", body: { method: "checkin" } }); done(`${agent.name} checks in now`); }
+        catch (err) { toast(err.message); }
+      }
+      submit.disabled = false;
     };
   }
 
@@ -991,6 +1035,7 @@
     const wake = {
       webhook: ["Webhook", "A webhook is a small message Tack sends to your agent the moment you respond, so it can act right away instead of waiting for you to ask."],
       email: ["Email", "Tack emails your agent's inbox when you respond, which starts it working."],
+      needs_key: ["Waiting for its key", "It sent its webhook address. Paste the key from its service, and Tack wakes it the moment you respond. Until then, anything you send waits for it to check in."],
       checkin: ["Checks in", "This agent looks for new responses on its own schedule. Anything you send waits until then."],
       none: ["Doesn't wake up", "Tell the agent in chat when you've responded on a tack."],
     };
@@ -1005,14 +1050,17 @@
             <div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap"><span class="av" style="border-radius:10px;width:36px;height:36px;box-shadow:none">${esc(initial(a.name))}</span>
               <div style="flex:1 1 180px;min-width:0"><div style="font-weight:600;font-size:15px" data-name="${a.id}">${esc(a.name)}</div><div class="mut" style="font-size:12.5px">Connected ${ago(a.created_at)}${a.last_seen_at ? " · last active " + ago(a.last_seen_at) : ""}</div></div>
               <span class="chip">${esc((wake[a.wake_method] || wake.checkin)[0])}</span>
+              ${a.wake_method === "needs_key" ? `<button class="btn primary" data-connect="${a.id}">${I.key}Paste key</button>` : ""}
               <button class="btn" data-rename="${a.id}">Rename</button>
               ${a.id !== "primary" ? `<button class="btn" data-del="${a.id}">Disconnect</button>` : ""}</div>
             <div class="facts">
               <div class="fact"><span class="k">How it connects</span><span class="v">${a.connects_via === "api" ? "Web API" : "MCP connector"}</span><span class="d">${a.id === "primary" ? "The agent that installed Tack. It uses the install key." : "It has its own key, which you can revoke here."}</span></div>
               <div class="fact"><span class="k">How it wakes up</span><span class="v">${esc((wake[a.wake_method] || wake.checkin)[0])}</span><span class="d">${esc((wake[a.wake_method] || wake.checkin)[1])}</span>
-                <button class="linkbtn" data-wake="${a.id}">${a.wake_method === "webhook" ? "Edit webhook" : "Set up webhook"}</button></div>
-              ${a.wake_method === "webhook" && a.wake_url ? `<div class="fact"><span class="k">Webhook address</span><span class="v mono" style="font-size:12px;word-break:break-all">${esc(a.wake_url.replace(/(\/\/[^/]+\/).{0,}(.{8})$/, "$1…$2"))}</span>
-                ${a.wake_headers.map((h) => `<span class="d mono" style="font-size:11.5px;word-break:break-all">${esc(h.name)}: ${esc(h.value)}</span>`).join("")}<span class="d">Signed with a secret only Tack and your agent know.</span></div>` : ""}
+                <button class="linkbtn" data-wake="${a.id}">${a.wake_url ? "Edit webhook" : "Set up webhook"}</button></div>
+              ${a.wake_url ? `<div class="fact"><span class="k">Webhook address</span><span class="v mono" style="font-size:12px;word-break:break-all">${esc(a.wake_url.replace(/(\/\/[^/]+\/).{0,}(.{8})$/, "$1…$2"))}</span>
+                ${a.wake_key ? `<span class="d mono" style="font-size:11.5px">Key ${esc(a.wake_key)}</span>` : ""}
+                ${a.wake_headers.map((h) => `<span class="d mono" style="font-size:11.5px;word-break:break-all">${esc(h.name)}: ${esc(h.value)}</span>`).join("")}
+                <span class="d">${a.wake_method === "needs_key" ? "Waiting for the key from its service." : a.wake_key ? "Each wake-up carries your key and is signed with it." : "Signed with a secret only Tack and your agent know."}</span></div>` : ""}
             </div></section>`).join("")}
           <section style="border-radius:16px;background:var(--soft);padding:18px;display:flex;flex-direction:column;gap:10px" aria-label="Connect another agent">
             <h2 style="margin:0;font-size:15px">Connect another agent</h2>
@@ -1033,6 +1081,7 @@
         inlineRename(app.querySelector(`[data-name="${a.id}"]`), a.name, (name) => api(`/ui/agents/${a.id}`, { method: "PATCH", body: { name } }), render, 60);
       }));
       app.querySelectorAll("[data-wake]").forEach((b) => (b.onclick = () => wakeSheet(agents.find((x) => x.id === b.dataset.wake), wake, render)));
+      bindKeyButtons(app, agents, render);
       app.querySelectorAll("[data-del]").forEach((b) => (b.onclick = async () => { if (b.dataset.sure) { await api(`/ui/agents/${b.dataset.del}`, { method: "DELETE" }); render(); } else { b.dataset.sure = "1"; b.textContent = "Press again to disconnect"; } }));
       app.querySelectorAll("[data-revoke]").forEach((b) => (b.onclick = async () => { await api(`/ui/shares/${b.dataset.revoke}`, { method: "DELETE" }); toast("Link revoked"); render(); }));
       app.querySelectorAll("[data-mode]").forEach((b) => (b.onclick = () => {
@@ -1045,8 +1094,18 @@
       if (f) f.onsubmit = async (e) => { e.preventDefault(); newKey = await api("/ui/agents", { method: "POST", body: { name: f.name.value.trim() || "New agent" } }); render(); };
       const cp = document.getElementById("copyPrompt");
       if (cp) cp.onclick = async () => { try { await navigator.clipboard.writeText(newKey.prompt); toast("Copied"); } catch { toast("Select the text to copy it"); } };
+      return agents;
     };
-    await render();
+    const agents = await render();
+    // The link an agent sends with connect_wakeup's needs_key: /settings?connect=<agent id>.
+    const connect = new URLSearchParams(location.search).get("connect");
+    if (connect) {
+      history.replaceState(null, "", location.pathname);
+      const a = agents.find((x) => x.id === connect);
+      if (!a) toast("That agent isn't connected anymore");
+      else if (a.wake_method === "needs_key") keySheet(a, render);
+      else if (a.wake_method === "webhook") toast(`${a.name}'s webhook is already set up`);
+    }
   }
 
   const pages = { board: boardPage, tack: tackPage, home: homePage, settings: settingsPage };

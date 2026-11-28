@@ -2,7 +2,7 @@ import { WorkerEntrypoint } from "cloudflare:workers";
 import { type Env, HttpError, json, homeStub, boardStub, safeEqual, expiryFrom, OWNER } from "./util";
 import { type Actor, transferTack } from "./board";
 import { PRIMARY_AGENT } from "./home";
-import { maskedWakeHeaders, maskedWakeKey, sendTestWake, wakeSettings } from "./wake";
+import { maskedWakeHeaders, maskedWakeKey, sendTestWake, wakeSettings, wakeUndelivered } from "./wake";
 import { handleMcp } from "./mcp";
 import { handleOAuth } from "./oauth";
 import { OPS, runOp } from "./ops";
@@ -203,16 +203,20 @@ async function uiApi(request: Request, env: Env, url: URL): Promise<Response> {
     await homeStub(env).deleteAgent(agentDel[1]);
     return json({ ok: true });
   }
-  // The owner finishes an agent's webhook: PATCH saves it, POST .../test sends a test with the form's values, unsaved.
-  const wake = path.match(/^\/ui\/agents\/([a-z0-9]+)\/wake(\/test)?$/);
-  if (wake && owner && method === (wake[2] ? "POST" : "PATCH")) {
+  // The owner finishes an agent's webhook. A webhook is saved only once a test through the real path
+  // gets a 2xx, unless the owner says to save it anyway. Then the agent gets what was waiting for it.
+  const wake = path.match(/^\/ui\/agents\/([a-z0-9]+)\/wake$/);
+  if (wake && owner && method === "PATCH") {
     const home = homeStub(env);
     const agent = await home.getAgent(wake[1]);
     if (!agent) return json({ error: "That agent isn't connected anymore" }, 404);
-    const next = wakeSettings(agent, await request.json());
-    if (wake[2]) return json(next.wake_url ? await sendTestWake({ ...agent, ...next }) : { ok: false, error: "Checks in doesn't use a webhook, so there's nothing to test" });
+    const form = await request.json() as Parameters<typeof wakeSettings>[1] & { anyway?: boolean };
+    const next = wakeSettings(agent, form);
+    const test = next.wake_method === "webhook" && form.anyway !== true ? await sendTestWake({ ...agent, ...next }) : null;
+    if (test && !test.ok) return json({ saved: false, status: test.status, error: test.error });
     await home.updateAgent(agent.id, next);
-    return json({ ok: true });
+    if (next.wake_method === "webhook") await wakeUndelivered(env, agent.id);
+    return json({ saved: true, status: test?.status });
   }
   if (path === "/ui/shares" && owner && method === "POST") {
     const body = await request.json() as { board_id: string; tack_id?: string | null; access?: string; expires_in_hours?: number | null; label?: string };

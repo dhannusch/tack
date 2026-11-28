@@ -220,6 +220,10 @@ select.field { appearance: none; cursor: pointer; padding-right: 34px;
 .fact { border-radius: 12px; background: var(--soft); padding: 12px 14px; display: flex; flex-direction: column; gap: 4px; }
 .fact .linkbtn { align-self: flex-start; margin: 2px 0 -8px -4px; }
 .testrow { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; font-size: 13px; }
+.testrow .linkbtn { min-height: 0; padding: 0 2px; color: var(--mut); }
+.addr { font: 12.5px/1.5 var(--mono); padding: 9px 11px; border-radius: 10px; background: var(--soft); color: var(--mut); word-break: break-all; }
+.keyask { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding: 8px 8px 8px 14px; border-radius: 12px; background: var(--soft); font-size: 13.5px; font-weight: 500; }
+.keyask span { flex: 1 1 160px; min-width: 0; }
 .testrow .ok { color: var(--ok); } .testrow .bad { color: var(--bad); }
 .fact .k { font-size: 12px; color: var(--mut); } .fact .v { font-size: 13.5px; font-weight: 500; } .fact .d { font-size: 12.5px; color: var(--mut); }
 .toast { position: fixed; left: 50%; bottom: 22px; transform: translate(-50%, 16px); opacity: 0; background: var(--fg); color: var(--bg); padding: 10px 16px; border-radius: 99px; font-weight: 500; font-size: 13px; transition: all .2s var(--ease); pointer-events: none; z-index: 60; width: max-content; max-width: calc(100vw - 32px); }

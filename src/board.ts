@@ -1044,6 +1044,15 @@ export class Board extends DurableObject<Env> {
     await this.changed({ kind: "owner", id: "system", name: "Tack" }, rows[0]?.tack_id, { quiet: true });
   }
 
+  /** The agent's webhook was just set up: wake it now for what never reached it. */
+  async wakeUndelivered() {
+    const undelivered = "delivered_at IS NULL AND picked_up_at IS NULL AND delivery_note IN ('checkin', 'manual', 'failed')";
+    if (!this.one(`SELECT 1 AS x FROM responses WHERE ${undelivered} LIMIT 1`)) return;
+    this.sql.exec(`UPDATE responses SET delivery_note = 'waiting' WHERE ${undelivered}`);
+    this.setMeta("wake_due", String(now()));
+    await this.scheduleAlarm();
+  }
+
   /** "Remind Grok": wake the agent again for anything still waiting. */
   async remind(actor: Actor) {
     this.sql.exec("UPDATE responses SET delivery_note = 'waiting', delivered_at = NULL WHERE picked_up_at IS NULL");

@@ -1,5 +1,5 @@
-import { type Env, homeStub, now, bad, randomId } from "./util";
-import type { Agent } from "./home";
+import { type Env, boardStub, homeStub, now, bad, randomId } from "./util";
+import { type Agent, PRIMARY_AGENT } from "./home";
 
 // Waking an agent: a POST signed every way a receiver might check it: Standard Webhooks
 // (webhook-id, webhook-timestamp, webhook-signature) and GitHub (X-Hub-Signature-256). A key the
@@ -127,6 +127,12 @@ function editHeader(json: string | null, header: { name?: unknown; value?: unkno
   const kept = value || (name && edited?.toLowerCase() === name.toLowerCase() ? stored : "");
   if (name && kept) headers[name] = kept;
   return headers;
+}
+
+/** The owner just set up the agent's webhook: wake it on each of its boards for what it hasn't had. */
+export async function wakeUndelivered(env: Env, agentId: string) {
+  const boards = (await homeStub(env).listBoards()).filter((b) => (b.agent_id ?? PRIMARY_AGENT) === agentId);
+  await Promise.all(boards.map((b) => boardStub(env, b.id).wakeUndelivered()));
 }
 
 /**
