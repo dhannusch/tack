@@ -209,10 +209,11 @@ select.field { appearance: none; cursor: pointer; padding-right: 34px;
 .page h1 { margin: 0; font-size: 26px; font-weight: 600; letter-spacing: -.025em; }
 .need { display: flex; align-items: center; gap: 12px; padding: 12px 14px; border-radius: 12px; box-shadow: inset 0 0 0 1px var(--line); }
 .need:hover { box-shadow: inset 0 0 0 1px var(--fg); }
-.boards { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 260px), 1fr)); gap: 8px 14px; margin: 0 -10px; }
-.bcard { display: flex; flex-direction: column; gap: 12px; border-radius: 16px; padding: 10px 10px 14px; transition: background .15s; }
-.bcard:hover { background: var(--soft); }
-.cover { aspect-ratio: 16 / 10; border-radius: 12px; background: var(--soft); box-shadow: inset 0 0 0 1px var(--line); padding: 10px; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); grid-template-rows: repeat(2, minmax(0, 1fr)); gap: 6px; }
+.boards { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 260px), 1fr)); gap: 16px; }
+.bcard { display: flex; flex-direction: column; gap: 12px; border-radius: 16px; padding: 8px 8px 14px; box-shadow: inset 0 0 0 1px var(--line); transition: box-shadow .15s; }
+.bcard:hover { box-shadow: inset 0 0 0 1px var(--fg); }
+.bcard > div:last-child { padding: 0 6px; }
+.cover { aspect-ratio: 16 / 10; border-radius: 10px; background: var(--soft); padding: 10px; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); grid-template-rows: repeat(2, minmax(0, 1fr)); gap: 6px; }
 .tile { border-radius: 7px; background: var(--bg); box-shadow: inset 0 0 0 1px var(--line); padding: 7px; font-size: 10.5px; line-height: 1.2; color: var(--mut); overflow: hidden; }
 .tile.ink { background: var(--fg); color: var(--bg); box-shadow: none; font-weight: 600; }
 .agent { border-radius: 16px; box-shadow: inset 0 0 0 1px var(--line); padding: 18px; display: flex; flex-direction: column; gap: 14px; }
