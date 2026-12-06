@@ -312,7 +312,7 @@ Remote MCP over Streamable HTTP at `/mcp`.
 | `import_file` | Fetch a file from a URL into a `file` tack |
 | `archive`, `delete` | Archive or delete a tack or board |
 
-Tool results include an **MCP Apps card**: a `ui://` resource that shows the tack's preview and an Open button inside the chat, for clients that support it. Clients that don't simply get the link as text.
+When an agent makes a new tack (`tack`, `import_file`), the result includes an **MCP Apps card**: a `ui://` resource that shows the title, board, a short summary and any question, with an Open button, inside the chat. Changes to a tack don't show a card, so an agent updating many tacks doesn't fill the chat. Clients without MCP Apps get the link as text.
 
 ### 9.2 Web API
 
@@ -471,6 +471,6 @@ No existing data needs to move.
    - whether multipart Worker uploads work from inside `execute`.
 
    To keep this possible, the release ships as two small, self-contained bundles, and the install script stays a single, short, readable JavaScript function in `AGENTS.md`. If one call proves impossible, the fallback is a tiny bootstrap Worker that the agent uploads first, which then pulls and deploys the full release itself.
-2. Exactly which MCP Apps features Grok Bot renders in its inline cards (interactive controls, or preview only). To be tested.
+2. Grok Bot renders MCP Apps cards for custom connectors (confirmed 2026-12-05). A framed live preview loaded blank there, so the card shows no preview.
 3. Whether Grok Bot routine webhooks pass the request body to the bot. The wake-up message is designed to work either way.
 4. How much of Browser Rendering's free 10 minutes a typical board uses, and whether thumbnails should render at lower resolution on the free plan.
