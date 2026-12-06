@@ -1,8 +1,7 @@
 import { OPS, runOp, onboardingNudge, type OpContext } from "./ops";
 import { INSTRUCTIONS } from "./guide";
 import { HttpError, homeStub } from "./util";
-import { contentOrigin } from "./content";
-import { CARD_HTML, CARD_URI, PREVIEW_META, cardResource } from "./card";
+import { CARD_HTML, CARD_URI, cardResource } from "./card";
 import { VERSION } from "./version";
 
 // A small, stateless MCP server over Streamable HTTP. Every request is a JSON-RPC message
@@ -11,9 +10,10 @@ import { VERSION } from "./version";
 
 const SUPPORTED = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
 
-// Tools that make or change a tack show the MCP Apps card. The legacy flat key is kept, as the
+// Tools that make a new tack show the MCP Apps card. Changes don't, so an agent
+// updating many tacks doesn't fill the chat with cards. The legacy flat key is kept, as the
 // ext-apps SDK does, for hosts that predate _meta.ui.
-const CARD_TOOLS = new Set(["tack", "update_tack", "edit_tack", "import_file"]);
+const CARD_TOOLS = new Set(["tack", "import_file"]);
 const CARD_TOOL_META = { ui: { resourceUri: CARD_URI }, "ui/resourceUri": CARD_URI };
 
 interface RpcMessage {
@@ -104,10 +104,10 @@ async function dispatch(method: string, params: Record<string, any>, ctx: OpCont
       if (!OPS[name]) throw new RpcError(-32602, `Unknown tool: ${name}`);
       try {
         const raw = await runOp(name, params.arguments ?? {}, ctx);
-        // preview_url is a signed link that can't be revoked. It goes to the card through _meta,
-        // which MCP Apps hosts pass to the UI but not to the model, so agents share tacks with share().
+        // preview_url is a signed link that can't be revoked, so it stays out of MCP results.
+        // Agents share tacks with share().
         const isObject = !!raw && typeof raw === "object" && !Array.isArray(raw);
-        const { preview_url, ...visible } = isObject ? (raw as Record<string, unknown>) : { preview_url: undefined };
+        const { preview_url: _preview, ...visible } = isObject ? (raw as Record<string, unknown>) : { preview_url: undefined };
         // Until the agent onboards: a field on an object result, or a line after any other.
         const onboarding = await onboardingNudge(name, ctx);
         const result = isObject ? { ...visible, ...(onboarding ? { onboarding } : {}) } : raw;
@@ -115,7 +115,6 @@ async function dispatch(method: string, params: Record<string, any>, ctx: OpCont
         return {
           content: [{ type: "text", text }, ...(onboarding && !isObject ? [{ type: "text", text: onboarding }] : [])],
           ...(isObject ? { structuredContent: result } : {}),
-          ...(preview_url ? { _meta: { [PREVIEW_META]: preview_url } } : {}),
         };
       } catch (e) {
         // Tool errors go back to the model as readable text so it can correct itself.
@@ -124,12 +123,12 @@ async function dispatch(method: string, params: Record<string, any>, ctx: OpCont
       }
     }
     case "resources/list":
-      return { resources: [cardResource(contentOrigin(ctx.env, ctx.origin))] };
+      return { resources: [cardResource()] };
     case "resources/templates/list":
       return { resourceTemplates: [] };
     case "resources/read": {
       if (params.uri !== CARD_URI) throw new RpcError(-32002, `Resource not found: ${params.uri}`);
-      const { uri, mimeType, _meta } = cardResource(contentOrigin(ctx.env, ctx.origin));
+      const { uri, mimeType, _meta } = cardResource();
       return { contents: [{ uri, mimeType, text: CARD_HTML, _meta }] };
     }
     case "prompts/list":

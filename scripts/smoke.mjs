@@ -85,7 +85,7 @@ async function tool(name, args = {}, token = key) {
   const result = await rpc("tools/call", { name, arguments: args }, token);
   const text = result.content?.find((c) => c.type === "text")?.text ?? "";
   expect(!result.isError, `${name}: ${text}`);
-  if (result.structuredContent) return { ...result.structuredContent, preview_url: result._meta?.["tack/preview_url"] };
+  if (result.structuredContent) return result.structuredContent;
   try {
     return JSON.parse(text);
   } catch {
@@ -155,7 +155,9 @@ async function coreChecks() {
     const info = await tool("get_tack", { board_id: boardId, tack_id: tackId, include_files: true });
     expect(fileText(info)?.includes(EDITED), "get_tack doesn't show the edit");
     version = edited.version;
-    previewUrl = info.preview_url ?? edited.preview_url;
+    // MCP results leave out the signed preview link; the web API still returns it.
+    const res = await http("/api/v1/get_tack", { method: "POST", headers: { authorization: `Bearer ${key}`, "content-type": "application/json" }, body: JSON.stringify({ board_id: boardId, tack_id: tackId }) });
+    previewUrl = (await json(res, "/api/v1/get_tack"))?.result?.preview_url;
     return `version ${version}`;
   });
 

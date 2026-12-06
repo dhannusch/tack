@@ -1,24 +1,22 @@
 import { VERSION } from "./version";
 // The MCP Apps card (io.modelcontextprotocol/ui, spec 2026-01-26): a ui:// resource hosts render
 // inline in chat for tools that make or change a tack. It reads the tool result's
-// structuredContent, shows the tack's live preview, title, board and question, and opens the tack
+// structuredContent, shows the tack's title, board, a short summary and its question, and opens the tack
 // through the host. Hosts without MCP Apps never fetch it and keep the text result.
 
 export const CARD_URI = "ui://tack/card";
-/** The result _meta key holding the signed preview link, seen by the card and not by the model. */
-export const PREVIEW_META = "tack/preview_url";
 export const CARD_MIME = "text/html;profile=mcp-app";
 
-/** The resource as listed and read. The CSP lets the card frame tack content and load Geist. */
-export function cardResource(contentOrigin: string) {
+/** The resource as listed and read. The CSP lets the card load Geist. */
+export function cardResource() {
   return {
     uri: CARD_URI,
     name: "Tack card",
-    description: "A tack's live preview, title, board and question, with a button to open it in Tack.",
+    description: "A tack's title, board, summary and question, with a button to open it in Tack.",
     mimeType: CARD_MIME,
     _meta: {
       ui: {
-        csp: { frameDomains: [contentOrigin], resourceDomains: ["https://fonts.googleapis.com", "https://fonts.gstatic.com"] },
+        csp: { resourceDomains: ["https://fonts.googleapis.com", "https://fonts.gstatic.com"] },
         prefersBorder: false,
       },
     },
@@ -38,13 +36,12 @@ html { color-scheme: light dark; }
 html, body { margin: 0; background: transparent; }
 body { font: 14px/1.5 var(--font); -webkit-font-smoothing: antialiased; }
 [hidden] { display: none !important; }
-.c { color-scheme: var(--cs); background: var(--surf); color: var(--fg); border-radius: 14px; box-shadow: inset 0 0 0 1px var(--line); padding: 12px; display: flex; flex-direction: column; gap: 12px; }
-.prev { position: relative; aspect-ratio: 16 / 10; border-radius: 9px; overflow: hidden; background: var(--stage); }
-.prev::after { content: ""; position: absolute; inset: 0; border-radius: inherit; box-shadow: inset 0 0 0 1px var(--line); pointer-events: none; }
-.prev iframe { position: absolute; top: 0; left: 0; width: 960px; height: 600px; border: 0; transform-origin: 0 0; pointer-events: none; background: #fff; }
-.nat { background: var(--stage); border-radius: 9px; padding: 12px; display: flex; flex-direction: column; gap: 6px; font-size: 13.5px; }
+.c { color-scheme: var(--cs); background: var(--surf); color: var(--fg); border-radius: 14px; box-shadow: inset 0 0 0 1px var(--line); padding: 12px 12px 12px 14px; display: flex; flex-wrap: wrap; align-items: center; gap: 10px 14px; }
+.c > .txt { flex: 1 1 220px; }
+.c > .nat, .c > .st { flex: 1 0 100%; order: 1; }
+.nat { background: var(--stage); border-radius: 9px; padding: 10px 12px; display: flex; flex-direction: column; gap: 6px; font-size: 13.5px; }
 .nat p { margin: 0; overflow-wrap: anywhere; }
-.clamp { display: -webkit-box; -webkit-line-clamp: 4; -webkit-box-orient: vertical; overflow: hidden; white-space: pre-wrap; }
+.clamp { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; white-space: pre-wrap; }
 .strong { font-weight: 500; }
 .bar { height: 4px; border-radius: 99px; background: var(--line); overflow: hidden; }
 .bar span { display: block; height: 100%; background: var(--fg); }
@@ -61,7 +58,7 @@ h1 { margin: 0; font-size: 15px; font-weight: 500; line-height: 1.3; overflow-wr
 .dots i:nth-child(2) { animation-delay: .15s; } .dots i:nth-child(3) { animation-delay: .3s; }
 @keyframes b { 0%, 80%, 100% { opacity: .25 } 40% { opacity: 1 } }
 @media (prefers-reduced-motion: reduce) { .dots i { animation: none; opacity: .8; } }
-.btn { align-self: flex-start; display: inline-flex; align-items: center; gap: 6px; height: 34px; padding: 0 12px; border-radius: 9px; background: var(--fg); color: var(--surf); font: 500 13px/1 var(--font); text-decoration: none; transition: transform .14s cubic-bezier(.23, 1, .32, 1); }
+.btn { flex: none; display: inline-flex; align-items: center; gap: 6px; height: 34px; padding: 0 12px; border-radius: 9px; background: var(--fg); color: var(--surf); font: 500 13px/1 var(--font); text-decoration: none; transition: transform .14s cubic-bezier(.23, 1, .32, 1); }
 .btn:active { transform: scale(.97); }
 .btn svg { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
 :focus-visible { outline: 2px solid var(--sig); outline-offset: 2px; }
@@ -69,7 +66,6 @@ h1 { margin: 0; font-size: 15px; font-weight: 500; line-height: 1.3; overflow-wr
 </style></head>
 <body>
 <article class="c" aria-labelledby="t">
-  <div class="prev" id="prev" hidden><iframe id="f" tabindex="-1" aria-hidden="true" sandbox="allow-scripts" title=""></iframe></div>
   <div class="nat" id="nat" hidden></div>
   <div class="txt" aria-live="polite">
     <h1 id="t"></h1>
@@ -123,7 +119,7 @@ h1 { margin: 0; font-size: 15px; font-weight: 500; line-height: 1.3; overflow-wr
     show("nat", box.childNodes.length > 0);
   }
 
-  function render(t, previewUrl) {
+  function render(t) {
     text("t", t.title || "Untitled");
     text("b", t.board_title);
     const card = t.card || {};
@@ -131,10 +127,7 @@ h1 { margin: 0; font-size: 15px; font-weight: 500; line-height: 1.3; overflow-wr
     show("ask", !!card.ask);
     $("al").textContent = card.ask_label || "Respond";
     $("aq").textContent = card.ask || "";
-    const preview = safe(previewUrl);
-    if (preview && $("f").getAttribute("src") !== preview) $("f").src = preview;
-    show("prev", !!preview);
-    if (preview) show("nat", false); else native(t);
+    native(t);
     show("st", !!(t.status && t.status.text));
     if (t.status && t.status.text) $("stt").textContent = (t.status.by || "Your agent") + " is " + t.status.text.charAt(0).toLowerCase() + t.status.text.slice(1);
     const url = safe(t.url);
@@ -145,13 +138,13 @@ h1 { margin: 0; font-size: 15px; font-weight: 500; line-height: 1.3; overflow-wr
   function failed(message) {
     text("t", "Not saved");
     text("b", message);
-    ["prev", "nat", "sum", "ask", "st", "open"].forEach((id) => show(id, false));
+    ["nat", "sum", "ask", "st", "open"].forEach((id) => show(id, false));
   }
 
   function result(r) {
     const t = r && r.structuredContent;
     if (r && r.isError) return failed((r.content || []).map((c) => c.text).filter(Boolean).join(" "));
-    if (t && typeof t === "object") render(t, r._meta && r._meta["tack/preview_url"]);
+    if (t && typeof t === "object") render(t);
   }
 
   addEventListener("message", (e) => {
@@ -177,8 +170,6 @@ h1 { margin: 0; font-size: 15px; font-weight: 500; line-height: 1.3; overflow-wr
     const url = $("open").href;
     request("ui/open-link", { url }).catch(() => { host.openLinks = null; open(url, "_blank", "noopener"); });
   });
-
-  new ResizeObserver(([e]) => { $("f").style.transform = "scale(" + e.contentRect.width / 960 + ")"; }).observe($("prev"));
 
   function reportSize() {
     let w = 0, h = 0, queued = false;
