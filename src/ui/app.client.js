@@ -776,6 +776,8 @@
   // ---- tack page ---------------------------------------------------------------------
   async function tackPage() {
     let cur, version = null, tab = "responses", frame = null, side = C.singleTack ? "" : "";
+    let panelOpen = false;
+    try { panelOpen = localStorage.getItem("tack:details") === "1"; } catch {}
     const load = async () => {
       try { cur = await api(`/ui/b/${C.boardId}/t/${C.tackId}`); }
       catch (e) { app.innerHTML = `<div class="signin"><div>${I.pin}<h1>Tack not found</h1><p>${esc(e.message)}</p>${C.singleTack ? "" : `<p><a class="btn" href="${boardHref()}">Back to the board</a></p>`}</div></div>`; return false; }
@@ -798,7 +800,10 @@
         ${C.owner ? `<button class="btn primary" id="shareBtn">Share</button>` : ""}
       </header>`;
       if (full || !frame) {
-        app.innerHTML = `<div class="app"><div class="main">${header}<div class="tackwrap"><div class="stage" id="stage"></div><aside class="panel" id="panel" aria-label="Details"></aside></div></div></div>`;
+        app.innerHTML = `<div class="app"><div class="main">${header}<div class="tackwrap"><div class="stage" id="stage"></div><aside class="panel" id="panel" aria-label="Details">
+          <button class="btn" type="button" id="panelToggle" aria-controls="panelBody"></button>
+          <div class="panelbody" id="panelBody" hidden></div>
+        </aside></div></div></div>`;
         renderStage(canRespond);
       } else {
         app.querySelector(".top").outerHTML = header;
@@ -856,6 +861,19 @@
       // Notes and links have nothing to press, so their panel only appears once something was sent.
       panel.hidden = ["note", "link"].includes(t.kind) && !cur.responses.length && !(t.card && t.card.ask);
       if (panel.hidden) return;
+      const toggle = panel.querySelector("#panelToggle");
+      const content = panel.querySelector("#panelBody");
+      const count = cur.responses.length;
+      panel.classList.toggle("collapsed", !panelOpen);
+      toggle.setAttribute("aria-expanded", String(panelOpen));
+      toggle.innerHTML = panelOpen ? "Hide details" : `Show details <span class="mut">· ${plural(count, "response", "responses")}</span>`;
+      toggle.onclick = () => {
+        panelOpen = !panelOpen;
+        try { localStorage.setItem("tack:details", panelOpen ? "1" : "0"); } catch {}
+        renderPanel();
+      };
+      content.hidden = !panelOpen;
+      if (!panelOpen) return;
       const tabs = [["responses", "Responses"], ...(t.versions ? [["versions", "Versions"]] : [])];
       let body = "";
       if (tab === "responses") {
@@ -864,7 +882,7 @@
       } else {
         body = (t.versions || []).map((v) => `<div class="ver${v.version === t.version ? " on" : ""}"><span>v${v.version}${v.note ? " · " + esc(v.note) : ""}</span><span class="mut">${ago(v.created_at)}</span></div>`).join("");
       }
-      panel.innerHTML = `<div class="tabs" role="tablist">${tabs.map(([k, l]) => `<button class="tab" role="tab" data-tab="${k}" aria-selected="${tab === k}">${l}</button>`).join("")}</div>
+      content.innerHTML = `<div class="tabs" role="tablist">${tabs.map(([k, l]) => `<button class="tab" role="tab" data-tab="${k}" aria-selected="${tab === k}">${l}</button>`).join("")}</div>
         ${t.card && t.card.ask ? `<div class="native"><b style="font-weight:500">${esc(t.card.ask)}</b></div>` : ""}
         <div style="display:flex;flex-direction:column;gap:6px">${body}</div>`;
       panel.querySelectorAll("[data-tab]").forEach((b) => (b.onclick = () => { tab = b.dataset.tab; renderPanel(); }));
