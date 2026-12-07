@@ -135,7 +135,10 @@ button { font: inherit; color: inherit; }
 .stage .nativewrap { flex: 1; display: flex; justify-content: center; padding: 28px 16px; }
 .stage .nativecard { width: 100%; max-width: 640px; background: var(--bg); border-radius: 16px; box-shadow: inset 0 0 0 1px var(--line); padding: 28px; display: flex; flex-direction: column; gap: 14px; align-self: flex-start; }
 .stage .nativecard h1 { margin: 0; font-size: 26px; font-weight: 600; letter-spacing: -.025em; }
-.panel { width: 340px; flex: none; box-shadow: inset 1px 0 0 var(--line); padding: 14px 16px; display: flex; flex-direction: column; gap: 14px; overflow-y: auto; max-height: calc(100dvh - 56px); position: sticky; top: 56px; }
+.panel { width: 340px; flex: none; box-shadow: inset 1px 0 0 var(--line); padding: 8px 12px; display: flex; flex-direction: column; gap: 8px; max-height: calc(100dvh - 56px); position: sticky; top: 56px; background: var(--bg); }
+.panel.collapsed { width: auto; }
+.panel > .btn { align-self: flex-start; flex: none; min-height: 44px; }
+.panelbody { display: flex; flex-direction: column; gap: 14px; overflow-y: auto; padding: 4px; }
 .tabs { display: flex; gap: 4px; }
 .tab { font-size: 13px; font-weight: 500; border: 0; background: transparent; color: var(--mut); padding: 7px 10px; border-radius: 8px; cursor: pointer; }
 .tab[aria-selected="true"] { background: var(--soft); color: var(--fg); }
@@ -161,7 +164,7 @@ button { font: inherit; color: inherit; }
 @media (max-width: 960px) {
   .tackwrap { flex-direction: column; }
   .stage iframe { min-height: 72dvh; }
-  .panel { width: auto; max-height: none; position: static; box-shadow: inset 0 1px 0 var(--line); }
+  .panel { width: auto; max-height: 45dvh; top: auto; bottom: 0; z-index: 4; padding-bottom: max(8px, env(safe-area-inset-bottom)); box-shadow: inset 0 1px 0 var(--line); }
 }
 
 /* menu */
