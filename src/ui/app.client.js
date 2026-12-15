@@ -499,6 +499,23 @@
 
   const hostOf = (u) => { try { return new URL(u).host.replace(/^www\./, ""); } catch { return ""; } };
 
+  const dismissButton = (t) => C.owner && t.card?.ask
+    ? `<button class="btn" type="button" data-dismiss="${esc(t.id)}" aria-label="Dismiss question for ${esc(t.title)}">Dismiss</button>` : "";
+
+  function bindDismiss(root, tacks, refresh) {
+    root.querySelectorAll("[data-dismiss]").forEach((btn) => {
+      const t = tacks.find((x) => x.id === btn.dataset.dismiss);
+      btn.onclick = async () => {
+        btn.disabled = true;
+        try {
+          await api(`/ui/b/${C.boardId}/t/${t.id}/dismiss`, { method: "POST", body: { ask: t.card.ask, updated_at: t.updated_at } });
+          toast("Question dismissed");
+        } catch (e) { toast(e.message); }
+        await refresh();
+      };
+    });
+  }
+
   function cardHTML(t, canRespond) {
     const status = t.status ? `<div class="status"><span class="dots"><i></i><i></i><i></i></span>${esc(t.status.by)} is ${esc(lowerFirst(t.status.text))}</div>` : "";
     const ask = t.card && t.card.ask;
@@ -511,7 +528,7 @@
       <div><h3>${esc(t.title)}</h3>${ask ? `<p class="sum">${esc(t.card.ask)}</p>` : t.card && t.card.summary ? `<p class="sum">${esc(t.card.summary)}</p>` : ""}</div>
       ${freeform(t.kind) ? "" : nativeCard(t, canRespond)}
       ${status}
-      <div class="foot">${kindLabel(t.kind, t.bot)}${footRight}</div>
+      <div class="foot">${kindLabel(t.kind, t.bot)}${dismissButton(t)}${footRight}</div>
     </article>`;
   }
 
@@ -541,7 +558,7 @@
   // ---- board page ------------------------------------------------------------------
   const wide = () => matchMedia("(min-width: 1101px)").matches;
   // Activity verbs whose object is the tack itself: "You renamed Packing". Others already name theirs.
-  const BARE_VERBS = new Set(["renamed", "removed", "archived", "restored", "updated", "changed", "edited", "moved", "responded on", "replied on"]);
+  const BARE_VERBS = new Set(["renamed", "removed", "archived", "restored", "updated", "changed", "edited", "moved", "responded on", "dismissed the question on", "replied on"]);
   async function boardPage() {
     let snap, side = "", waiting = [], activityOpen = wide() && (() => { try { const v = localStorage.getItem("tack:activity"); if (v) return v === "1"; } catch {} return true; })();
     let drag = null, stale = false; // a card being dragged, and whether the board changed meanwhile
@@ -607,6 +624,7 @@
       bindSidebar();
       bindKeyButtons(app, waiting, load);
       bindCards(app, act);
+      bindDismiss(app, asks, load);
       app.querySelectorAll("[data-more]").forEach((btn) => (btn.onclick = (e) => {
         e.stopPropagation();
         const t = snap.tacks.find((x) => x.id === btn.closest(".card").dataset.id);
@@ -801,7 +819,10 @@
       </header>`;
       if (full || !frame) {
         app.innerHTML = `<div class="app"><div class="main">${header}<div class="tackwrap"><div class="stage" id="stage"></div><aside class="panel" id="panel" aria-label="Details">
-          <button class="btn" type="button" id="panelToggle" aria-controls="panelBody"></button>
+          <div class="panelactions">
+            <button class="btn" type="button" id="panelToggle" aria-controls="panelBody"></button>
+            <div id="dismissAsk"></div>
+          </div>
           <div class="panelbody" id="panelBody" hidden></div>
         </aside></div></div></div>`;
         renderStage(canRespond);
@@ -861,6 +882,10 @@
       // Notes and links have nothing to press, so their panel only appears once something was sent.
       panel.hidden = ["note", "link"].includes(t.kind) && !cur.responses.length && !(t.card && t.card.ask);
       if (panel.hidden) return;
+      const dismiss = panel.querySelector("#dismissAsk");
+      dismiss.innerHTML = dismissButton(t);
+      dismiss.hidden = !dismiss.firstChild;
+      bindDismiss(dismiss, [t], refresh);
       const toggle = panel.querySelector("#panelToggle");
       const content = panel.querySelector("#panelBody");
       const count = cur.responses.length;
@@ -900,7 +925,7 @@
       return esc(r.type);
     };
     const responseHTML = (r) => {
-      const steps = [`<div class="step"><span class="dot">${I.check}</span><div><b style="font-weight:500">${esc(person(r.from))} sent ${describe(r)}</b><div class="mut" style="font-size:12px">${ago(r.created_at)}</div></div></div>`];
+      const steps = [`<div class="step"><span class="dot">${I.check}</span><div><b style="font-weight:500">${esc(person(r.from))} ${r.type === "ask_dismissed" && r.data?.ask ? `dismissed “${esc(r.data.ask)}”` : `sent ${describe(r)}`}</b><div class="mut" style="font-size:12px">${ago(r.created_at)}</div></div></div>`];
       if (r.picked_up_at) {
         steps.push(`<div class="step"><span class="dot">${I.check}</span><div><b style="font-weight:500">${esc(r.picked_up_by || cap(yourAgent))} got it</b><div class="mut" style="font-size:12px">${ago(r.picked_up_at)}${r.delivery_note === "webhook" ? " · woken by webhook" : ""}</div></div></div>`);
       } else {

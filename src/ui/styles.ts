@@ -90,6 +90,7 @@ button { font: inherit; color: inherit; }
 .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 260px), 1fr)); gap: 14px; }
 .card { background: var(--surf); border-radius: 14px; box-shadow: inset 0 0 0 1px var(--line); padding: 14px; display: flex; flex-direction: column; gap: 12px; min-width: 0; transition: box-shadow .16s ease, transform .18s var(--ease); cursor: pointer; position: relative; }
 .card:hover { box-shadow: inset 0 0 0 1px var(--fg); transform: translateY(-1px); }
+.card.ask .foot { flex-wrap: wrap; }
 .card.ask { box-shadow: inset 0 0 0 1.5px var(--fg); }
 .card h3 { margin: 0; font-size: 15px; font-weight: 500; line-height: 1.3; }
 .card .sum { margin: 2px 0 0; font-size: 13px; color: var(--mut); }
@@ -137,7 +138,8 @@ button { font: inherit; color: inherit; }
 .stage .nativecard h1 { margin: 0; font-size: 26px; font-weight: 600; letter-spacing: -.025em; }
 .panel { width: 340px; flex: none; box-shadow: inset 1px 0 0 var(--line); padding: 8px 12px; display: flex; flex-direction: column; gap: 8px; max-height: calc(100dvh - 56px); position: sticky; top: 56px; background: var(--bg); }
 .panel.collapsed { width: auto; }
-.panel > .btn { align-self: flex-start; flex: none; min-height: 44px; }
+.panelactions { display: flex; flex-wrap: wrap; gap: 8px; }
+.panelactions .btn { min-height: 44px; }
 .panelbody { display: flex; flex-direction: column; gap: 14px; overflow-y: auto; padding: 4px; }
 .tabs { display: flex; gap: 4px; }
 .tab { font-size: 13px; font-weight: 500; border: 0; background: transparent; color: var(--mut); padding: 7px 10px; border-radius: 8px; cursor: pointer; }

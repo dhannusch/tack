@@ -648,12 +648,27 @@ export class Board extends DurableObject<Env> {
   async respond(tackId: string, type: string, data: unknown, actor: Actor) {
     const t = this.getTackRow(tackId);
     if (actor.kind === "share" && actor.access !== "respond") throw new Error("This link is view-only");
+    if (clip(type, 60) === "ask_dismissed") throw bad("Only the owner can dismiss a question");
+    return this.storeResponse(t, type, data, actor);
+  }
+
+  async dismissAsk(tackId: string, ask: string, updatedAt: number, actor: Actor) {
+    if (actor.kind !== "owner") throw bad("Only the owner can dismiss a question");
+    const t = this.getTackRow(tackId);
+    // A second click or a stale tab must never dismiss a later ask, even with the same wording.
+    if (!t.card_ask_open || t.card_ask !== ask || t.updated_at !== updatedAt) throw bad("This question has changed or closed");
+    return this.storeResponse(t, "ask_dismissed", { ask: t.card_ask }, actor);
+  }
+
+  private async storeResponse(t: TackRow, type: string, data: unknown, actor: Actor) {
+    const tackId = t.id;
     const payload = JSON.stringify(data ?? null);
     if (payload.length > 64_000) throw bad("Response too large (64 KB max)");
     this.sql.exec("INSERT INTO responses (tack_id, type, data_json, from_viewer, created_at) VALUES (?, ?, ?, ?, ?)", tackId, clip(type || "response", 60), payload, actorLabel(actor), now());
     const id = this.one<{ id: number }>("SELECT last_insert_rowid() AS id")!.id;
     if (t.card_ask_open) this.sql.exec("UPDATE tacks SET card_ask_open = 0 WHERE id = ?", tackId);
-    this.log(actor, "responded on", tackId, summarize(type, data));
+    if (type === "ask_dismissed") this.log(actor, "dismissed the question on", tackId, t.card_ask ?? undefined);
+    else this.log(actor, "responded on", tackId, summarize(type, data));
     await this.changed(actor, tackId);
     await this.queueWake();
     return this.responseView(id);
