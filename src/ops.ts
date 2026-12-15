@@ -37,7 +37,7 @@ const tackId = str("The tack's id");
 const expires = { type: ["number", "null"], description: "Delete automatically after this many hours. Null keeps it until removed." };
 const card = obj({
   summary: str("One short line shown on the tack's card"),
-  ask: { type: ["string", "null"], description: "A question for the person. Puts the tack under 'Needs you' until they respond. Null clears it." },
+  ask: { type: ["string", "null"], description: "A question for the person. Puts the tack under 'Needs you' until they respond or dismiss it. Null clears it." },
   ask_label: str("Two or three words for the ask badge, such as 'Pick one' or 'Approve'"),
 });
 const files = {
@@ -282,7 +282,7 @@ export const OPS: Record<string, Op> = {
   },
 
   read_responses: {
-    description: "Get what the person (or people with a share link) sent from tacks: picks, votes, approvals, form input. Returns only new responses unless include_picked_up is true, and marks them as picked up so the person sees you got them. Call this when woken by Tack, or when the person says they responded.",
+    description: "Get what the person (or people with a share link) sent from tacks: picks, votes, approvals, form input. An ask_dismissed response means the owner dismissed data.ask without answering. Returns only new responses unless include_picked_up is true, and marks them as picked up so the person sees you got them. Call this when woken by Tack, or when the person says they responded.",
     input: obj({ board_id: str("Limit to one board"), tack_id: tackId, include_picked_up: { type: "boolean" } }),
     run: async (a, ctx) => {
       const boards = a.board_id ? [a.board_id] : (await homeStub(ctx.env).listBoards()).map((b) => b.id);

@@ -190,6 +190,42 @@ async function coreChecks() {
 
   const viaShare = () => ({ "x-tack-share": need(shareToken, "a share link"), origin: app.origin });
 
+  await check("owner signs in with a sign_in_link", async () => {
+    const link = await tool("sign_in_link");
+    const page = await http(link.url, { redirect: "manual" });
+    expect(page.status === 200, `the sign-in page answered ${page.status}`);
+    expect(/<form method="post"/.test(await page.text()), "the sign-in page has no Sign in form");
+    const res = await http(link.url, { method: "POST", headers: { origin: app.origin }, redirect: "manual" });
+    expect(res.status >= 300 && res.status < 400, `sign-in answered ${res.status}`);
+    cookie = cookieFrom(res);
+    expect(cookie, "sign-in set no cookie");
+  });
+
+  await check("only the owner can dismiss the current question, once", async () => {
+    const ids = { board_id: boardId, tack_id: tackId };
+    const ask = "Keep this page?";
+    const question = await tool("update_tack", { ...ids, card: { ask } });
+    const path = `/ui/b/${boardId}/t/${tackId}`;
+    const owner = { cookie: need(cookie, "an owner session"), origin: app.origin };
+    const post = (action, headers, body) => http(`${path}/${action}`, {
+      method: "POST", headers: { ...headers, "content-type": "application/json" }, body: JSON.stringify(body),
+    });
+    const dismiss = (headers) => post("dismiss", headers, { ask, updated_at: question.updated_at });
+    const count = async () => (await tool("list_boards")).find((b) => b.id === boardId)?.needs_you;
+    expect(await count() === 1, "missing from Needs you");
+    expect((await dismiss(viaShare())).status === 403, "a share link could dismiss");
+    expect(!(await post("respond", viaShare(), { type: "ask_dismissed" })).ok, "a share link could forge a dismissal");
+    await json(await dismiss(owner), "dismiss");
+    expect(!(await dismiss(owner)).ok, "dismissed twice");
+    const view = await json(await http(path, { headers: owner }), "reloaded tack");
+    expect(view.tack.card.ask === null && await count() === 0, "still in Needs you");
+    const responses = await tool("read_responses", ids);
+    expect(responses.length === 1 && responses[0].type === "ask_dismissed" && responses[0].data.ask === ask, "missing or duplicate dismissal");
+    await tool("update_tack", { ...ids, card: { ask } });
+    expect(!(await dismiss(owner)).ok, "an old dismissal closed a new question");
+    expect(await count() === 1, "the new question didn't return to Needs you");
+  });
+
   await check("respond through the share link", async () => {
     const res = await http(`/ui/b/${boardId}/t/${tackId}/respond`, {
       method: "POST",
@@ -282,17 +318,6 @@ async function oauthChecks() {
     const client = await json(res, "register");
     expect(client.client_id, `no client_id in ${JSON.stringify(client)}`);
     clientId = client.client_id;
-  });
-
-  await check("owner signs in with a sign_in_link", async () => {
-    const link = await tool("sign_in_link");
-    const page = await http(link.url, { redirect: "manual" });
-    expect(page.status === 200, `the sign-in page answered ${page.status}`);
-    expect(/<form method="post"/.test(await page.text()), "the sign-in page has no Sign in form");
-    const res = await http(link.url, { method: "POST", headers: { origin: app.origin }, redirect: "manual" });
-    expect(res.status >= 300 && res.status < 400, `sign-in answered ${res.status}`);
-    cookie = cookieFrom(res);
-    expect(cookie, "sign-in set no cookie");
   });
 
   let form = {};

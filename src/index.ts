@@ -320,6 +320,11 @@ async function uiApi(request: Request, env: Env, url: URL): Promise<Response> {
       if (actor.kind === "share" && actor.access !== "respond") return json({ error: "This link is view-only" }, 403);
       return json({ state: await board.setState(tackId, await request.json(), actor) });
     }
+    case "POST /dismiss": {
+      if (!owner) return json({ error: "Only the owner can dismiss a question" }, 403);
+      const body = await request.json() as { ask: string; updated_at: number };
+      return json(await board.dismissAsk(tackId, body.ask, body.updated_at, actor));
+    }
     case "POST /respond": {
       const body = await request.json() as { type?: string; data?: unknown };
       return json(await board.respond(tackId, String(body.type ?? "response"), body.data ?? null, actor));
