@@ -559,7 +559,55 @@
   const wide = () => matchMedia("(min-width: 1101px)").matches;
   // Activity verbs whose object is the tack itself: "You renamed Packing". Others already name theirs.
   const BARE_VERBS = new Set(["renamed", "removed", "archived", "restored", "updated", "changed", "edited", "moved", "responded on", "dismissed the question on", "replied on"]);
+  const views = ["cards", "list", "kanban", "table"];
+  const capitalize = (s) => s[0].toUpperCase() + s.slice(1);
+  const botName = (t) => t.bot || t.created_by;
+  const tackStatus = (t) => t.card.ask ? "Needs you" : t.status?.text ||
+    (t.waiting_responses ? plural(t.waiting_responses, "response", "responses") + " waiting" : "");
+
+  function listRow(t) {
+    const ask = t.card.ask;
+    const snippet = ask || tackStatus(t) || t.card.summary;
+    return `<article class="card listrow${ask ? " ask" : ""}" data-id="${esc(t.id)}" data-href="${tackHref(t.id)}" tabindex="0" role="link" aria-label="${esc(t.title)}${ask ? " · " + esc(ask) : ""}">
+      <span title="${KIND[t.kind][0]}"><svg class="ico" viewBox="0 0 24 24" aria-label="${KIND[t.kind][0]}">${KIND[t.kind][1]}</svg></span>
+      <strong title="${esc(t.title)}">${esc(t.title)}</strong>
+      <span class="snippet" title="${esc(snippet)}">${esc(snippet)}</span>
+      <span class="author" title="${esc(botName(t))}">${esc(botName(t))}</span>
+      <span class="updated">${ago(t.updated_at)}</span>
+      ${ask ? '<span class="chip inv">Needs you</span>' : ""}${dismissButton(t)}
+      ${C.owner ? `<button class="btn ghost icon" data-more aria-haspopup="menu" aria-expanded="false" aria-label="More for ${esc(t.title)}">${I.more}</button>` : ""}
+    </article>`;
+  }
+
+  function tableHTML(tacks, state) {
+    // Keep every tack sortable, including questions pinned above the filters.
+    const columns = ["Title", "Section", "Kind", "Bot", "Status", "Updated"];
+    const kinds = [...new Set(tacks.map((t) => t.kind))].sort();
+    if (!kinds.includes(state.kind)) state.kind = "";
+    const rows = tacks.filter((t) => !state.kind || t.kind === state.kind)
+      .map((t) => ({ t, cells: [t.title, t.section || "Other", KIND[t.kind][0], botName(t), tackStatus(t), t.updated_at] }));
+    const collator = new Intl.Collator(undefined, { numeric: true, sensitivity: "base" });
+    rows.sort((a, b) => {
+      const x = a.cells[state.column], y = b.cells[state.column];
+      return state.direction * (typeof x === "number" ? x - y : collator.compare(x, y));
+    });
+    return `<div class="tableview">
+      <div class="filters" role="group" aria-label="Filter by kind">${["", ...kinds].map((k) =>
+        `<button class="btn" id="filter-${k}" data-filter="${k}" aria-pressed="${state.kind === k}">${k ? KIND[k][0] : "All"}</button>`).join("")}</div>
+      <div class="viewscroll" id="tableScroll" tabindex="0" role="region" aria-label="Tacks">
+        <table><thead><tr>${columns.map((name, i) => `<th scope="col"${state.column === i ? ` aria-sort="${state.direction > 0 ? "ascending" : "descending"}"` : ""}>
+          <button class="btn ghost" id="sort-${i}" data-sort="${i}">${name}${state.column === i ? (state.direction > 0 ? I.up : I.down) : ""}</button></th>`).join("")}</tr></thead>
+        <tbody>${rows.map(({ t, cells }) => `<tr>
+          <th scope="row"><a id="row-${esc(t.id)}" href="${tackHref(t.id)}">${esc(t.title)}</a></th>
+          <td>${esc(cells[1])}</td><td>${kindLabel(t.kind)}</td><td>${esc(cells[3])}</td>
+          <td>${t.card.ask ? '<span class="chip inv">Needs you</span>' : esc(cells[4] || "—")}</td>
+          <td>${ago(t.updated_at)}</td></tr>`).join("")}</tbody></table>
+      </div></div>`;
+  }
+
   async function boardPage() {
+    let selectedView;
+    const table = { column: 5, direction: -1, kind: "" };
     let snap, side = "", waiting = [], activityOpen = wide() && (() => { try { const v = localStorage.getItem("tack:activity"); if (v) return v === "1"; } catch {} return true; })();
     let drag = null, stale = false; // a card being dragged, and whether the board changed meanwhile
     const load = async () => {
@@ -584,6 +632,9 @@
       const asks = snap.tacks.filter((t) => t.card && t.card.ask);
       const rest = snap.tacks.filter((t) => !(t.card && t.card.ask));
       const sections = b.sections || [];
+      const view = selectedView || b.default_view;
+      const compact = view === "list" || view === "table";
+      const items = (list) => `<div class="grid${compact ? " rows" : ""}">${list.map((t) => compact ? listRow(t) : cardHTML(t, canRespond)).join("")}</div>`;
       const unsectioned = rest.filter((t) => !t.section);
       // The owner sees empty sections, to fill or tidy them. "Other" (name null) appears empty only while a card is dragged.
       const block = (title, list, name) => {
@@ -592,9 +643,12 @@
         const asking = name === null ? 0 : asks.filter((t) => t.section === name).length;
         return `<section class="sec${list.length || name !== null ? "" : " dragonly"}" aria-label="${esc(title)}"${C.owner ? ` data-section="${esc(name ?? "")}"` : ""}>
           <div class="sechead"><h2>${esc(title)}${list.length ? ` <span>${list.length}</span>` : ""}</h2>${more}</div>
-          ${list.length ? `<div class="grid">${list.map((t) => cardHTML(t, canRespond)).join("")}</div>` : `<div class="dropzone">${asking ? `${plural(asking, "tack", "tacks")} under Needs you` : "No tacks here yet"}</div>`}</section>`;
+          ${list.length ? items(list) : `<div class="dropzone">${asking ? `${plural(asking, "tack", "tacks")} under Needs you` : "No tacks here yet"}</div>`}</section>`;
       };
       const working = snap.presence && snap.presence.agent;
+      const groups = view === "table" ? "" : sections.map((s) => block(s, rest.filter((t) => t.section === s), s)).join("") +
+        block(sections.length ? "Other" : "Tacks", unsectioned, null);
+      const scroll = app.querySelector(".viewscroll")?.scrollLeft || 0;
       const keep = focusKey(document.activeElement);
       app.innerHTML = `<div class="app">${side}<div class="main">
         <header class="top">
@@ -608,17 +662,49 @@
             ${keyBanner(waiting)}
             <div class="bhead"><div class="titlerow"><h1>${esc(b.title)}</h1>${C.owner ? `<button class="btn ghost icon" id="editBoard" aria-label="Edit board" title="Edit board">${I.pencil}</button><button class="btn ghost icon" id="deleteBoard" aria-label="Delete board" title="Delete board">${I.trash}</button>` : ""}</div>${b.description ? `<p>${esc(b.description)}</p>` : ""}
               ${working ? `<div class="status" style="margin-top:10px"><span class="dots"><i></i><i></i><i></i></span>${esc(working.name)} is working on this board</div>` : ""}</div>
-            ${asks.length ? `<section class="sec" aria-label="Needs you"><div class="sechead"><h2>Needs you <span>${asks.length}</span></h2></div><div class="grid">${asks.map((t) => cardHTML(t, canRespond)).join("")}</div></section>` : ""}
-            ${sections.map((s) => block(s, rest.filter((t) => t.section === s), s)).join("")}
-            ${block(sections.length ? "Other" : "Tacks", unsectioned, null)}
-            ${snap.tacks.length || (C.owner && sections.length) ? "" : `<div class="empty">${I.pin}<h2>Nothing tacked here yet</h2><p>Ask your agent to tack something to “${esc(b.title)}”.</p></div>`}
-            ${C.owner ? `<div><button class="btn ghost addsec" id="addSection">${I.plus}Add section</button></div>` : ""}
+            <div class="viewbar">
+              <div class="views" role="group" aria-label="Board view">${views.map((v) =>
+                `<button class="btn" id="view-${v}" data-view="${v}" aria-pressed="${v === view}">${capitalize(v)}</button>`).join("")}</div>
+              ${C.owner ? view === b.default_view ? '<span class="mut">Default view</span>' : '<button class="btn ghost" id="setDefault">Set as default</button>' : ""}
+            </div>
+            ${asks.length ? `<section class="sec" aria-label="Needs you"><div class="sechead"><h2>Needs you <span>${asks.length}</span></h2></div>${items(asks)}</section>` : ""}
+            ${view === "table" ? (snap.tacks.length ? tableHTML(snap.tacks, table) : "")
+              : view === "kanban" && groups ? `<div class="kanban viewscroll" id="kanbanScroll" role="region" tabindex="0" aria-label="Board columns">${groups}</div>` : groups}
+            ${snap.tacks.length || (view !== "table" && C.owner && sections.length) ? "" : `<div class="empty">${I.pin}<h2>Nothing tacked here yet</h2><p>Ask your agent to tack something to “${esc(b.title)}”.</p></div>`}
+            ${C.owner && view !== "table" ? `<div><button class="btn ghost addsec" id="addSection">${I.plus}Add section</button></div>` : ""}
           </div>
           <aside class="activity${activityOpen ? " open" : ""}" aria-label="Activity" ${activityOpen ? "" : ""}>
             <div style="display:flex;justify-content:space-between;align-items:center"><h2>Activity</h2><button class="btn ghost icon" id="closeAct" aria-label="Close activity">✕</button></div>
             ${snap.activity.map((a) => `<div class="ev"><span class="av" style="box-shadow:none">${esc(initial(a.actor))}</span><div><div><b style="font-weight:500">${esc(a.actor)}</b> ${activityText(a)}</div><div class="when">${ago(a.created_at)}</div></div></div>`).join("") || `<p class="mut" style="font-size:13px">Nothing yet.</p>`}
           </aside>
         </div></div></div>`;
+      const scroller = app.querySelector(".viewscroll");
+      if (scroller) scroller.scrollLeft = scroll;
+      app.querySelectorAll("[data-view]").forEach((btn) => btn.onclick = () => {
+        selectedView = btn.dataset.view;
+        if (scroller) scroller.scrollLeft = 0;
+        render();
+      });
+      const save = document.getElementById("setDefault");
+      if (save) save.onclick = async () => {
+        document.getElementById("view-" + view).focus();
+        save.disabled = true;
+        try {
+          await api(`/ui/b/${b.id}`, { method: "PATCH", body: { default_view: view } });
+          toast(capitalize(view) + " is now the default");
+          await load();
+        } catch (e) { save.disabled = false; toast(e.message); }
+      };
+      app.querySelectorAll("[data-filter]").forEach((btn) => btn.onclick = () => {
+        table.kind = btn.dataset.filter;
+        render();
+      });
+      app.querySelectorAll("[data-sort]").forEach((btn) => btn.onclick = () => {
+        const column = Number(btn.dataset.sort);
+        table.direction = column === table.column ? -table.direction : 1;
+        table.column = column;
+        render();
+      });
       const refocus = keep && app.querySelector(keep);
       if (refocus) refocus.focus({ preventScroll: true });
       bindSidebar();
@@ -655,8 +741,8 @@
         const name = btn.dataset.secmore, i = sections.indexOf(name);
         openMenu(btn, [
           { label: "Rename", icon: I.pencil, run: () => sectionSheet(b, name, (to) => load().then(() => focusSection(to))) },
-          ...(i > 0 ? [{ label: "Move up", icon: I.up, run: () => moveSection(name, -1) }] : []),
-          ...(i < sections.length - 1 ? [{ label: "Move down", icon: I.down, run: () => moveSection(name, 1) }] : []),
+          ...(i > 0 ? [{ label: view === "kanban" ? "Move left" : "Move up", icon: I.up, run: () => moveSection(name, -1) }] : []),
+          ...(i < sections.length - 1 ? [{ label: view === "kanban" ? "Move right" : "Move down", icon: I.down, run: () => moveSection(name, 1) }] : []),
           { label: "Delete", icon: I.trash, danger: true, run: () => deleteSection(name) },
         ], { align: "start" });
       }));
@@ -664,6 +750,8 @@
     // A redraw (often a live update) puts keyboard focus back on the same control.
     const focusKey = (el) => {
       if (!el || !app.contains(el)) return null;
+      if (el.dataset.dismiss) return `[data-dismiss="${CSS.escape(el.dataset.dismiss)}"]`;
+      if (el.hasAttribute("data-more")) return `[data-id="${CSS.escape(el.closest(".card").dataset.id)}"] [data-more]`;
       if (el.dataset.secmore !== undefined) return `[data-secmore="${CSS.escape(el.dataset.secmore)}"]`;
       if (el.matches(".card[data-id]")) return `.card[data-id="${CSS.escape(el.dataset.id)}"]`;
       return el.id ? `#${CSS.escape(el.id)}` : null;
@@ -725,9 +813,15 @@
         ? { left: `${ref.left}px`, width: `${ref.width}px`, height: "", top: `${(to.next ? ref.top - gap : ref.bottom + gap) - 1.5}px` }
         : { top: `${ref.top}px`, height: `${ref.height}px`, width: "", left: `${(to.next ? ref.left - gap : ref.right + gap) - 1.5}px` });
     };
-    // Near the top or bottom edge, the page scrolls so any section can be reached.
+    // Scroll the page vertically and Kanban horizontally when dragging near an edge.
     const scrollLoop = () => {
       const edge = 80, y = drag.y, v = y < edge ? -(edge - y) / 4 : y > innerHeight - edge ? (y - innerHeight + edge) / 4 : 0;
+      const lanes = app.querySelector(".kanban");
+      if (lanes) {
+        const { left, right } = lanes.getBoundingClientRect();
+        const dx = drag.x < left + edge ? drag.x - left - edge : drag.x > right - edge ? drag.x - right + edge : 0;
+        if (dx) { lanes.scrollLeft += Math.sign(dx) * Math.min(16, Math.abs(dx) / 4); track(); }
+      }
       if (v) { scrollBy(0, v); track(); }
       drag.raf = requestAnimationFrame(scrollLoop);
     };

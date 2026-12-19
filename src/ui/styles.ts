@@ -120,6 +120,55 @@ button { font: inherit; color: inherit; }
 .activity:not(.open) { display: none; }
 @media (max-width: 1100px) { .activity.open { display: flex; position: fixed; right: 0; top: 0; bottom: 0; background: var(--bg); z-index: 20; box-shadow: -10px 0 40px rgb(0 0 0 / .15); overflow-y: auto; } }
 @media (max-width: 600px) { .boardbody { padding: 18px 14px 48px; gap: 22px; } .bhead h1 { font-size: 26px; } .grid { grid-template-columns: minmax(0, 1fr); } }
+/* Board views */
+.viewbar, .views, .filters { display: flex; align-items: center; gap: 6px; }
+.viewbar, .filters { flex-wrap: wrap; }
+.viewbar { font-size: 12px; margin-block: -10px; }
+.viewbar .mut { padding-inline: 12px; line-height: 34px; }
+@media (pointer: coarse) { .viewbar .mut { line-height: 44px; } }
+.views { border-radius: 12px; background: var(--soft); padding: 3px; gap: 0; }
+.views .btn { background: transparent; color: var(--mut); padding-inline: 10px; }
+.views [aria-pressed=true] { color: var(--fg); background: var(--surf); box-shadow: 0 1px 3px rgb(0 0 0 / .12); }
+.viewscroll { overflow-x: auto; overscroll-behavior-x: contain; }
+.kanban { display: flex; gap: 14px; padding: 4px 4px 14px; margin: -4px; }
+.kanban .sec { flex: 0 0 min(300px, 94%); min-width: 0; border-radius: 16px; padding: 10px; background: var(--soft); }
+.kanban .grid, .grid.rows { grid-template-columns: minmax(0, 1fr); }
+.kanban .sechead { padding-inline: 4px; }
+.kanban .dropzone.over { background: var(--surf); }
+.sec h2, .card, .bhead h1 { overflow-wrap: anywhere; }
+.grid.rows { gap: 0; container-type: inline-size; }
+.card.listrow { flex-direction: row; align-items: center; gap: 10px; padding: 5px 6px; min-height: 44px; border-radius: 0; background: transparent; box-shadow: inset 0 -1px var(--line); color: var(--mut); font-size: 12px; white-space: nowrap; }
+.listrow:hover { transform: none; background: var(--soft); }
+.listrow strong, .snippet, .listrow .author { overflow: hidden; text-overflow: ellipsis; }
+.listrow strong { flex: 1.4; font-size: 14px; font-weight: 500; color: var(--fg); }
+.listrow .snippet { flex: 1; }
+.listrow .author { width: 14%; }
+.listrow .updated { width: 84px; text-align: right; }
+.listrow .ico { vertical-align: middle; }
+@container (max-width: 650px) {
+  .listrow .snippet { display: none; }
+  .card.listrow { gap: 6px; padding-inline: 2px; }
+  .listrow .author { width: 18%; }
+  .listrow .updated { width: auto; }
+  .card.listrow.ask { display: grid; grid-template-columns: auto minmax(0, 1fr) auto auto; row-gap: 0; }
+  .listrow.ask .author, .listrow.ask .updated { display: none; }
+  .listrow.ask .chip { grid-row: 2; grid-column: 1 / 3; justify-self: start; }
+  .listrow.ask .snippet { display: block; grid-row: 2; grid-column: 1 / -1; padding-left: 82px; }
+  .listrow .btn[data-dismiss] { padding-inline: 7px; }
+}
+.filters { margin-bottom: 12px; }
+.filters .btn { border-radius: 24px; }
+.filters [aria-pressed=true] { background: var(--fg); color: var(--bg); }
+.tableview table { width: 100%; border-collapse: collapse; text-align: left; font-size: 13px; }
+.tableview th, .tableview td { border-bottom: 1px solid var(--line); padding: 10px 12px; font-weight: 400; overflow-wrap: anywhere; min-width: 96px; }
+.tableview thead th { padding: 4px 0; color: var(--mut); }
+.tableview th:first-child { min-width: 174px; }
+.tableview td:last-child { white-space: nowrap; }
+.tableview a { display: block; font-weight: 500; }
+.tableview a:hover { text-decoration: underline; }
+.tableview tbody tr:hover, .tableview thead button:hover { background: var(--soft); }
+.tableview [aria-sort] { color: var(--fg); }
+
 
 .empty { text-align: center; padding: 80px 20px; color: var(--mut); max-width: 520px; margin: 0 auto; }
 .empty h2 { display: block; color: var(--fg); margin: 14px 0 6px; font-size: 20px; letter-spacing: -.02em; }

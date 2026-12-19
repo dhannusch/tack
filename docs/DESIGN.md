@@ -74,12 +74,14 @@ The design canvas with every screen lives outside this repo (see the project not
 ### 5.1 Board
 
 - **Header:** board title, a one-line description written by the agent (the owner can edit both, and names a board they make), presence (who is here right now, including the agent while it is working), Activity and Share.
-- **Needs you:** always first. Any tack whose card asks a question appears here with a short label such as "Pick one" or "Approve".
+- **Board views** let anyone switch locally between Cards, List, Kanban and Table. The owner can choose **Set as default** for future visits. The board snapshot exposes `default_view`, which defaults to `cards` when absent. Owner PATCH requests and `update_board` accept `cards`, `list`, `kanban` or `table`.
+- **List** groups compact rows by section. **Kanban** places the sections side by side, with the same card and section controls. **Table** includes all tacks, sorts by any column and filters by kind. Open questions stay pinned above the table even when filtered.
+- **Needs you:** always first. Only the owner can dismiss a question. Any tack whose card asks a question appears here with a short label such as "Pick one" or "Approve".
 - **Sections:** optional, created by the agent or the owner, for example Plans and Saved. The owner renames, reorders and deletes them from a menu on each heading, and adds one at the end of the board. Deleting a section moves its tacks to Other, with Undo.
 - **Order:** on desktop the owner drags a card within a section or into another, and a line shows where it will land. On phones, Move picks the section and the place.
 - **Cards:** a live preview of the real tack, the title, the kind, and one status line. When the agent is working on a tack, the card says what it is doing ("Grok is adding reviews") with a small animated indicator.
 - **Activity:** a collapsible side rail listing who did what and when.
-- **Phone:** one column, compact cards, the same order.
+- **Phone** layouts use one column for Cards and List. Kanban and Table scroll horizontally inside the board.
 
 ### 5.2 Opened tack
 

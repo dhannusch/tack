@@ -6,6 +6,7 @@ import { deliverWake } from "./wake";
 // One Board object per board. It owns the board's tacks, their versions and files, shared state,
 // responses, activity, live connections, and the queue of wake-ups for agents.
 
+export const BOARD_VIEWS = ["cards", "list", "kanban", "table"];
 export type Kind = "page" | "app" | "doc" | "deck" | "file" | "note" | "checklist" | "poll" | "link";
 export const FREEFORM: Kind[] = ["page", "app", "doc", "deck", "file"];
 export const KINDS: Kind[] = ["page", "app", "doc", "deck", "file", "note", "checklist", "poll", "link"];
@@ -186,11 +187,15 @@ export class Board extends DurableObject<Env> {
     return this.boardInfo();
   }
 
-  async updateBoard(patch: { title?: string; description?: string | null; expires_in_hours?: number | null; agent_id?: string } & SectionsPatch, actor: Actor) {
+  async updateBoard(patch: { default_view?: string; title?: string; description?: string | null; expires_in_hours?: number | null; agent_id?: string } & SectionsPatch, actor: Actor) {
     this.requireBoard();
+    if (patch.default_view !== undefined && !BOARD_VIEWS.includes(patch.default_view)) {
+      throw bad("default_view must be one of " + BOARD_VIEWS.join(", "));
+    }
     if (patch.title !== undefined) this.setMeta("title", clip(patch.title, 120));
     if (patch.description !== undefined) this.setMeta("description", patch.description ? clip(patch.description, 400) : null);
     const deleted = this.editSections(patch, actor);
+    if (patch.default_view !== undefined) this.setMeta("default_view", patch.default_view);
     if (patch.expires_in_hours !== undefined) this.setMeta("expires_at", patch.expires_in_hours ? String(expiryFrom(patch.expires_in_hours)) : null);
     if (patch.agent_id !== undefined) this.setMeta("agent_id", patch.agent_id);
     await this.changed(actor);
@@ -271,6 +276,7 @@ export class Board extends DurableObject<Env> {
       title: this.meta("title")!,
       description: this.meta("description"),
       sections: this.sectionList(),
+      default_view: this.meta("default_view") ?? "cards",
       agent_id: this.meta("agent_id"),
       bot: this.meta("bot"),
       created_at: Number(this.meta("created_at")),

@@ -1,6 +1,6 @@
 import { VERSION } from "./version";
 import { type Env, HttpError, bad, boardStub, homeStub, randomId, expiryFrom, notFound, readCapped } from "./util";
-import { type Actor, KINDS, FREEFORM, bytesToB64, transferTack } from "./board";
+import { type Actor, BOARD_VIEWS, KINDS, FREEFORM, bytesToB64, transferTack } from "./board";
 import { contentUrl } from "./content";
 import { type Agent, PRIMARY_AGENT, DEFAULT_AGENT_NAME, sharedWake, wakeHook } from "./home";
 import { GUIDE } from "./guide";
@@ -182,17 +182,18 @@ export const OPS: Record<string, Op> = {
   },
 
   update_board: {
-    description: "Rename a board, change its description, or set when it expires. Also adds, orders, renames and deletes its sections. A renamed section keeps its tacks; a deleted section's tacks stay on the board under Other.",
+    description: "Rename a board, change its description or default view, or set when it expires. Also adds, orders, renames and deletes its sections. A renamed section keeps its tacks; a deleted section's tacks stay on the board under Other.",
     input: obj({
       board_id: boardId, title: str("New title"), description: str("New description"),
       sections: { type: "array", items: { type: "string" }, description: "Sections in the order you want. New names are added. Sections you leave out keep their order, after these." },
+      default_view: { type: "string", enum: BOARD_VIEWS, description: "View to open for owners and shared board visitors" },
       rename_sections: { type: "object", additionalProperties: { type: "string" }, description: "Old name to new name, such as {\"Plan\": \"Days\"}" },
       delete_sections: { type: "array", items: { type: "string" }, description: "Sections to delete" },
       expires_in_hours: expires,
     }, ["board_id"]),
     run: async (a, ctx) => boardStub(ctx.env, a.board_id).updateBoard({
       title: a.title, description: a.description, expires_in_hours: a.expires_in_hours,
-      sections: a.sections, rename_sections: a.rename_sections, delete_sections: a.delete_sections,
+      default_view: a.default_view, sections: a.sections, rename_sections: a.rename_sections, delete_sections: a.delete_sections,
     }, ctx.actor),
   },
 
