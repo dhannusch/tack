@@ -201,6 +201,32 @@ async function coreChecks() {
     expect(cookie, "sign-in set no cookie");
   });
 
+  await check("board view defaults to cards, persists and rejects invalid or shared edits", async () => {
+    const board_id = need(boardId, "a board");
+    const path = `/ui/b/${board_id}`;
+    const owner = { cookie: need(cookie, "an owner session"), origin: app.origin };
+    const patch = (headers, default_view) => http(path, {
+      method: "PATCH", headers: { ...headers, "content-type": "application/json" }, body: JSON.stringify({ default_view }),
+    });
+    const read = async (headers) => (await json(await http(path, { headers }), "board snapshot")).board.default_view;
+    expect(await read(owner) === "cards", "missing cards fallback");
+    await json(await patch(owner, "kanban"), "set default");
+    expect((await tool("get_board", { board_id })).default_view === "kanban", "owner change missing");
+    expect((await patch(owner, "grid")).status === 400, "invalid view accepted");
+    const invalid = await http("/api/v1/update_board", {
+      method: "POST", headers: { authorization: `Bearer ${key}`, "content-type": "application/json" },
+      body: JSON.stringify({ board_id, default_view: "grid" }),
+    });
+    expect(invalid.status === 400, "API accepted an invalid view");
+    const share = await tool("share", { board_id, access: "respond", expires_in_hours: 1 });
+    const visitor = { "x-tack-share": new URL(share.url).pathname.split("/").pop(), origin: app.origin };
+    expect(await read(visitor) === "kanban", "shared snapshot missing default");
+    expect([403, 404].includes((await patch(visitor, "list")).status), "share could edit default");
+    expect(await read(owner) === "kanban", "rejected edits changed default");
+    await tool("update_board", { board_id, default_view: "table" });
+    expect(await read(owner) === "table", "tool change missing");
+  });
+
   await check("only the owner can dismiss the current question, once", async () => {
     const ids = { board_id: boardId, tack_id: tackId };
     const ask = "Keep this page?";
