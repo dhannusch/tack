@@ -127,7 +127,7 @@ button { font: inherit; color: inherit; }
 .viewbar .mut { padding-inline: 12px; line-height: 34px; }
 @media (pointer: coarse) { .viewbar .mut { line-height: 44px; } }
 .views { border-radius: 12px; background: var(--soft); padding: 3px; gap: 0; }
-.views .btn { background: transparent; color: var(--mut); padding-inline: 10px; }
+.views .btn { height: 34px; background: transparent; color: var(--mut); padding-inline: 10px; }
 .views [aria-pressed=true] { color: var(--fg); background: var(--surf); box-shadow: 0 1px 3px rgb(0 0 0 / .12); }
 .viewscroll { overflow-x: auto; overscroll-behavior-x: contain; }
 .kanban { display: flex; gap: 14px; padding: 4px 4px 14px; margin: -4px; }
@@ -157,8 +157,14 @@ button { font: inherit; color: inherit; }
   .listrow .btn[data-dismiss] { padding-inline: 7px; }
 }
 .filters { margin-bottom: 12px; }
-.filters .btn { border-radius: 24px; }
+.filters .btn { height: 30px; padding-inline: 16px; border-radius: 24px; }
 .filters [aria-pressed=true] { background: var(--fg); color: var(--bg); }
+@media (pointer: coarse) {
+  /* Keep 44px tap targets without enlarging the visible controls. */
+  .filters { row-gap: 14px; }
+  .views .btn, .filters .btn { position: relative; }
+  .views .btn::after, .filters .btn::after { content: ""; position: absolute; inset-inline: 0; height: 44px; }
+}
 .tableview table { width: 100%; border-collapse: collapse; text-align: left; font-size: 13px; }
 .tableview th, .tableview td { border-bottom: 1px solid var(--line); padding: 10px 12px; font-weight: 400; overflow-wrap: anywhere; min-width: 96px; }
 .tableview thead th { padding: 4px 0; color: var(--mut); }
@@ -169,6 +175,48 @@ button { font: inherit; color: inherit; }
 .tableview tbody tr:hover, .tableview thead button:hover { background: var(--soft); }
 .tableview [aria-sort] { color: var(--fg); }
 
+@media (max-width: 600px) {
+  #actBtn { width: 44px; padding: 0; }
+  #actBtn span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  .viewbar { justify-content: space-between; row-gap: 0; }
+  .viewbar > .btn, .viewbar .mut { padding-inline: 6px; }
+  .views [aria-pressed=true] { background: var(--fg); color: var(--bg); }
+  .sec .sechead h2 { font-size: 14px; }
+  .sechead .secmore { margin-left: auto; }
+  .boardbody .card.ask > .prev { display: none; }
+  .card.ask .sum { margin-top: 6px; font-size: 14px; color: var(--fg); }
+  .card.ask .foot [data-dismiss] { margin-left: auto; }
+  .card .foot { flex-wrap: wrap; }
+  .card .foot .chip { white-space: normal; height: auto; min-height: 22px; padding-block: 4px; }
+  .card .check { min-height: 44px; }
+
+  .kanban { scroll-snap-type: x mandatory; scroll-padding-inline: 4px; }
+  .is-dragging .kanban { scroll-snap-type: none; }
+  .kanban .sec { flex-basis: 82vw; scroll-snap-align: start; }
+  .kanban h2 span { background: var(--surf); border-radius: 6px; padding-inline: 6px; font-size: 12px; }
+
+  .card.listrow { display: grid; grid-template-columns: auto minmax(0, 1fr) auto auto; gap: 2px 8px; padding: 9px 2px; white-space: normal; }
+  .listrow strong { grid-column: 2 / 4; }
+  .listrow .author { grid-column: 2; width: auto; }
+  .listrow .updated { grid-column: 3; white-space: nowrap; }
+  .listrow [data-more] { grid-column: 4; grid-row: 1 / 3; }
+  .listrow.ask strong { grid-column: 2; }
+  .listrow.ask [data-more] { grid-row: 1; }
+  .listrow.ask .chip { align-self: start; }
+  .listrow.ask .snippet { font-size: 13px; line-height: 22px; text-wrap: pretty; }
+
+  .tableview .viewscroll {
+    background: linear-gradient(to left, var(--bg) 60%, transparent) right / 36px 100% no-repeat local,
+      linear-gradient(to left, var(--line), transparent) right / 14px 100% no-repeat scroll;
+  }
+  .tableview table { border-collapse: separate; border-spacing: 0; }
+  .tableview th:first-child { position: sticky; left: 0; background: var(--bg); min-width: min(40vw, 190px); box-shadow: 1px 0 var(--line); }
+  .tableview tbody th { padding: 0; }
+  .tableview tbody a { padding: 12px 10px; min-height: 44px; font-weight: 500; }
+  .tableview td { padding-inline: 8px; }
+  .tableview thead button { padding-inline: 8px; }
+  .tableview .kind { white-space: nowrap; }
+}
 
 .empty { text-align: center; padding: 80px 20px; color: var(--mut); max-width: 520px; margin: 0 auto; }
 .empty h2 { display: block; color: var(--fg); margin: 14px 0 6px; font-size: 20px; letter-spacing: -.02em; }
