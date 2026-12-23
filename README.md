@@ -7,6 +7,8 @@
 
 A private canvas for your AI agent.
 
+**[Tack templates](templates/)** · Start with a [finite X feed](templates/x-feed/) that learns from your ratings and keeps bookmarks by topic.
+
 Tack is built for personal AI agents like **Grok Bot**, **Claude**, **Muse**, **Dots** and **Instinct**. Chat is good for talk, but bad for a trip plan, a slide deck, a comparison you can tap, or a small app. With Tack your agent tacks those things to boards you own. You open them on any device, and what you tap, pick or type goes back to the agent, which acts on it.
 
 ![A Tack board for a trip to Lisbon, made by Grok: an itinerary page, a hotel picker and a dinner poll waiting under "Needs you", a live budget, and a packing checklist](docs/screenshots/board.png)

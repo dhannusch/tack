@@ -1,0 +1,233 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Your feed</title>
+<style>
+__STYLE__
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header class="top">
+    <div class="row">
+    <h1>Your feed</h1>
+    <div class="hdr-actions">
+    <button class="refresh-btn" id="refresh-btn" type="button" aria-live="polite" title="Ask for a fresh feed"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M20 11a8 8 0 0 0-14.3-4.9L4 8"/><path d="M4 3.5V8h4.5"/><path d="M4 13a8 8 0 0 0 14.3 4.9L20 16"/><path d="M20 20.5V16h-4.5"/></svg><span class="lbl">Refresh</span></button>
+    <a class="bm-link" id="bm-link" hidden target="_blank" rel="noopener" href="#"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><path d="M6.5 3.5h11a1 1 0 0 1 1 1V21l-6.5-4.2L5.5 21V4.5a1 1 0 0 1 1-1z"/></svg>Bookmarks</a>
+    </div>
+    </div>
+    <div class="sub" id="sub">Loading…</div>
+  </header>
+  <nav class="chips" id="chips" aria-label="Categories"></nav>
+  <main id="feed"></main>
+  <footer class="end" id="end" hidden>
+    <div class="check" aria-hidden="true"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg></div>
+    <h2>You're caught up.</h2>
+    <p id="endnote"></p>
+  </footer>
+</div>
+<script id="feed-data" type="application/json">__DATA__</script>
+<script>
+(function () {
+  var FEED = JSON.parse(document.getElementById("feed-data").textContent);
+  var feedback = {}; // post_id -> "like" | "dislike"
+  var bookmarks = {}; // post_id -> true
+  var BOOKMARKS_URL = __LINK__;
+  var openCats = null;
+  var refreshReq = null; // {requested_at, feed_generated_at} while a refresh request is pending
+  var refreshBusy = false;
+
+  // A request stays "Refresh requested" until a newer feed is published:
+  // the feed's generated_at changed, or it is later than the request time.
+  function refreshPending() {
+    if (!refreshReq || !refreshReq.requested_at) return false;
+    if (refreshReq.feed_generated_at && FEED.generated_at && refreshReq.feed_generated_at !== FEED.generated_at) return false;
+    var g = FEED.generated_at ? Date.parse(FEED.generated_at) : NaN;
+    var r = Date.parse(refreshReq.requested_at);
+    if (!isNaN(g) && !isNaN(r) && g > r) return false;
+    return true;
+  }
+  var CHECK = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>';
+  var REFRESH_ICON = null;
+  function paintRefresh() {
+    var b = document.getElementById("refresh-btn");
+    if (!REFRESH_ICON) REFRESH_ICON = b.querySelector("svg").outerHTML;
+    var on = refreshPending();
+    b.classList.toggle("requested", on);
+    b.disabled = on || refreshBusy;
+    b.querySelector("svg").outerHTML = on ? CHECK : REFRESH_ICON;
+    b.querySelector(".lbl").textContent = on ? "Refresh requested" : (refreshBusy ? "Sending…" : "Refresh");
+    b.setAttribute("aria-label", on ? "Refresh requested" : "Request a feed refresh");
+  }
+  function requestRefresh() {
+    if (refreshPending() || refreshBusy) return;
+    var at = new Date().toISOString();
+    var prev = refreshReq;
+    refreshReq = { requested_at: at, feed_generated_at: FEED.generated_at || null };
+    if (!(window.tack && tack.send)) { paintRefresh(); return; } // local preview only
+    refreshBusy = true; paintRefresh();
+    tack.send("feed_refresh_request", { requested_at: at, feed_generated_at: FEED.generated_at || null }).then(function () {
+      refreshBusy = false;
+      if (tack.state) tack.state.set({ refreshRequest: refreshReq }).catch(function () {});
+      paintRefresh();
+      if (tack.toast) tack.toast("Refresh requested. I'll update this feed soon.");
+    }).catch(function () {
+      refreshBusy = false; refreshReq = prev; paintRefresh();
+      if (tack.toast) tack.toast("Couldn't send the request. Try again.");
+    });
+  }
+
+__RENDERER__
+
+  function actionsHTML(p) {
+    var fb = feedback[p.id];
+    var bm = !!bookmarks[p.id];
+    return (
+        '<div class="actions">' +
+          '<button class="fb like" type="button" data-action="like" aria-pressed="' + (fb === "like") + '" aria-label="Like this post">' + ICON.thumbUp + "Like</button>" +
+          '<button class="fb dislike" type="button" data-action="dislike" aria-pressed="' + (fb === "dislike") + '" aria-label="Dislike this post">' + ICON.thumbDown + "Dislike</button>" +
+          '<button class="fb bookmark" type="button" aria-pressed="' + bm + '" aria-label="' + (bm ? "Remove bookmark" : "Bookmark this post") + '" title="' + (bm ? "Remove bookmark" : "Bookmark") + '">' + ICON.bookmark + "</button>" +
+          '<button class="why-btn" type="button" aria-expanded="false">Why this was picked</button>' +
+        "</div>"
+    );
+  }
+
+  function render() {
+    var feed = document.getElementById("feed");
+    var total = 0;
+    feed.innerHTML = FEED.categories.map(function (c, i) {
+      total += c.posts.length;
+      var isOpen = openCats ? openCats.indexOf(c.id) !== -1 : i === 0;
+      var body = c.posts.length ? c.posts.map(function (p) { return postHTML(p); }).join("") : '<div class="empty">Nothing worth your time here right now.</div>';
+      return '<details class="cat" data-cat="' + esc(c.id) + '"' + (isOpen ? " open" : "") + '><summary>' + ICON.chev +
+        '<div><div class="cat-title">' + esc(c.title) + '</div><div class="cat-sub">' + esc(c.subtitle || "") + "</div></div>" +
+        '<span class="count">' + c.posts.length + (c.posts.length === 1 ? " post" : " posts") + "</span></summary>" + body + "</details>";
+    }).join("");
+    var when = FEED.generated_at ? new Date(FEED.generated_at).toLocaleString(undefined, { weekday: "short", month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }) : "";
+    document.getElementById("sub").textContent = total + " posts · " + FEED.categories.length + " categories" + (when ? " · updated " + when : "");
+    document.getElementById("end").hidden = false;
+    document.getElementById("endnote").textContent = "That's all " + total + " for this drop. Rate posts with Like or Dislike to tune the next one.";
+    renderChips();
+  }
+
+  function renderChips() {
+    var nav = document.getElementById("chips");
+    var details = Array.prototype.slice.call(document.querySelectorAll("details.cat"));
+    var allOpen = details.every(function (d) { return d.open; });
+    nav.innerHTML = '<button class="chip" type="button" data-cat="__all" aria-pressed="' + allOpen + '">All</button>' +
+      FEED.categories.map(function (c) {
+        var d = document.querySelector('details.cat[data-cat="' + c.id + '"]');
+        return '<button class="chip" type="button" data-cat="' + esc(c.id) + '" aria-pressed="' + (d && d.open) + '">' + esc(c.title) + "</button>";
+      }).join("");
+  }
+
+  function saveOpen() {
+    var open = Array.prototype.slice.call(document.querySelectorAll("details.cat[open]")).map(function (d) { return d.getAttribute("data-cat"); });
+    openCats = open;
+    if (window.tack && tack.state) tack.state.set({ openCats: open }).catch(function () {});
+  }
+
+  document.addEventListener("click", function (e) {
+    var chip = e.target.closest(".chip");
+    if (chip) {
+      var id = chip.getAttribute("data-cat");
+      var details = Array.prototype.slice.call(document.querySelectorAll("details.cat"));
+      if (id === "__all") {
+        var allOpen = details.every(function (d) { return d.open; });
+        details.forEach(function (d) { d.open = !allOpen; });
+      } else {
+        details.forEach(function (d) { d.open = d.getAttribute("data-cat") === id; });
+        var t = document.querySelector('details.cat[data-cat="' + id + '"]');
+        if (t) t.scrollIntoView({ behavior: "smooth", block: "start" });
+      }
+      renderChips(); saveOpen();
+      return;
+    }
+    var more = e.target.closest(".more");
+    if (more) { var tx = more.previousElementSibling; tx.classList.remove("clamp"); more.remove(); return; }
+    var why = e.target.closest(".why-btn");
+    if (why) { var box = why.closest(".body").querySelector(".why"); var show = !box.classList.contains("show"); box.classList.toggle("show", show); why.setAttribute("aria-expanded", String(show)); return; }
+    if (e.target.closest("#refresh-btn")) { requestRefresh(); return; }
+    var bbtn = e.target.closest(".fb.bookmark");
+    if (bbtn) { toggleBookmark(bbtn); return; }
+    var btn = e.target.closest(".fb");
+    if (btn) {
+      var art = btn.closest("article.post");
+      var pid = art.getAttribute("data-id");
+      var action = btn.getAttribute("data-action");
+      var post = null, cat = null;
+      FEED.categories.forEach(function (c) { c.posts.forEach(function (p) { if (p.id === pid) { post = p; cat = c.id; } }); });
+      var next = feedback[pid] === action ? null : action;
+      if (next) feedback[pid] = next; else delete feedback[pid];
+      art.querySelectorAll(".fb[data-action]").forEach(function (b) { b.setAttribute("aria-pressed", String(feedback[pid] === b.getAttribute("data-action"))); });
+      var payload = { post_id: pid, category: cat, author: post ? post.handle : "", action: next || "clear", previous: next ? null : action, url: post ? post.url : "", text: post ? post.text.slice(0, 500) : "" };
+      if (window.tack) {
+        if (tack.state) tack.state.set({ feedback: feedback }).catch(function () {});
+        if (tack.send) tack.send("feed_feedback", payload).then(function () { if (tack.toast) tack.toast(next === "like" ? "Liked. I'll use this." : next === "dislike" ? "Noted. Less like this." : "Cleared."); }).catch(function () {});
+      }
+    }
+  });
+
+  function findPost(pid) {
+    var post = null, cat = null, title = null;
+    FEED.categories.forEach(function (c) { c.posts.forEach(function (p) { if (p.id === pid) { post = p; cat = c.id; title = c.title; } }); });
+    return { post: post, category: cat, category_title: title };
+  }
+
+  function toggleBookmark(bbtn) {
+    var art = bbtn.closest("article.post");
+    var pid = art.getAttribute("data-id");
+    var on = !bookmarks[pid];
+    if (on) bookmarks[pid] = true; else delete bookmarks[pid];
+    // Update every copy of this post on the page without re-rendering.
+    document.querySelectorAll('article.post[data-id="' + pid + '"] .fb.bookmark').forEach(function (b) {
+      b.setAttribute("aria-pressed", String(on));
+      b.setAttribute("aria-label", on ? "Remove bookmark" : "Bookmark this post");
+      b.setAttribute("title", on ? "Remove bookmark" : "Bookmark");
+    });
+    var f = findPost(pid);
+    var payload = { post_id: pid, category: f.category, category_title: f.category_title, author: f.post ? f.post.handle : "", action: on ? "bookmark" : "unbookmark", url: f.post ? f.post.url : "", at: new Date().toISOString(), post: f.post };
+    if (window.tack) {
+      if (tack.state) tack.state.set({ bookmarks: bookmarks }).catch(function () {});
+      if (tack.send) tack.send("feed_bookmark", payload).then(function () { if (tack.toast) tack.toast(on ? "Bookmarked." : "Bookmark removed."); }).catch(function () {});
+    }
+  }
+
+  function paintBookmarks() {
+    document.querySelectorAll("article.post").forEach(function (art) {
+      var on = !!bookmarks[art.getAttribute("data-id")];
+      var b = art.querySelector(".fb.bookmark");
+      if (b) { b.setAttribute("aria-pressed", String(on)); b.setAttribute("aria-label", on ? "Remove bookmark" : "Bookmark this post"); }
+    });
+  }
+
+  document.addEventListener("toggle", function (e) {
+    if (e.target.matches && e.target.matches("details.cat")) { renderChips(); }
+  }, true);
+
+  async function init() {
+    if (window.tack && tack.ready) {
+      try {
+        await tack.ready();
+        var s = await tack.state.get();
+        if (s && s.feedback) feedback = s.feedback;
+        if (s && Array.isArray(s.openCats)) openCats = s.openCats;
+        if (s && s.bookmarks && typeof s.bookmarks === "object") bookmarks = s.bookmarks;
+        if (s && s.refreshRequest && typeof s.refreshRequest === "object") refreshReq = s.refreshRequest;
+      } catch (e) {}
+      if (tack.state && tack.state.subscribe) tack.state.subscribe(function (s) {
+        if (s && s.bookmarks && typeof s.bookmarks === "object") { bookmarks = s.bookmarks; paintBookmarks(); }
+        if (s && s.refreshRequest && typeof s.refreshRequest === "object") { refreshReq = s.refreshRequest; paintRefresh(); }
+      });
+    }
+    if (/^https:\/\//.test(BOOKMARKS_URL)) { var l = document.getElementById("bm-link"); l.href = BOOKMARKS_URL; l.hidden = false; }
+    render();
+    paintRefresh();
+  }
+  init();
+})();
+</script>
+</body>
+</html>

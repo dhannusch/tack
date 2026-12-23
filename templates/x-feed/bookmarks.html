@@ -1,0 +1,162 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Bookmarks</title>
+<style>
+__STYLE__
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header class="top">
+    <div class="row">
+    <h1>Bookmarks</h1>
+    <a class="bm-link" id="feed-link" hidden target="_blank" rel="noopener" href="#"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 18l-6-6 6-6"/></svg>Your feed</a>
+    </div>
+    <div class="sub" id="sub">Loading…</div>
+  </header>
+  <nav class="chips" id="chips" aria-label="Categories"></nav>
+  <main id="feed"></main>
+  <footer class="end" id="end" hidden>
+    <div class="check" aria-hidden="true"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><path d="M6.5 3.5h11a1 1 0 0 1 1 1V21l-6.5-4.2L5.5 21V4.5a1 1 0 0 1 1-1z"/></svg></div>
+    <h2 id="endtitle">No bookmarks yet.</h2>
+    <p id="endnote">Tap the bookmark button on a post in your feed to save it here.</p>
+  </footer>
+</div>
+<script>
+(function () {
+  var FEED_URL = __LINK__;
+  var CATS = __DATA__;
+  var items = [];
+  var openCats = null;
+  var loaded = false;
+
+__RENDERER__
+
+  function savedAgo(iso) { if (!iso) return ""; var a = ago(iso); return "Saved " + (a === "now" ? "just now" : a + " ago"); }
+
+  function actionsHTML(p, it) {
+    return '<div class="actions">' +
+      '<button class="fb remove" type="button" data-remove="' + esc(it.post_id) + '" aria-label="Remove bookmark">' + ICON.bookmark + "Remove bookmark</button>" +
+      '<span class="saved">' + esc(savedAgo(it.saved_at)) + "</span></div>";
+  }
+
+  function groups() {
+    var known = {};
+    CATS.forEach(function (c) { known[c.id] = true; });
+    var out = CATS.map(function (c) { return { id: c.id, title: c.title, subtitle: c.subtitle, items: [] }; });
+    items.forEach(function (it) {
+      var g = null;
+      if (known[it.category]) g = out.filter(function (x) { return x.id === it.category; })[0];
+      else {
+        var id = it.category || "other";
+        g = out.filter(function (x) { return x.id === id; })[0];
+        if (!g) { g = { id: id, title: it.category_title || "Other", subtitle: "", items: [] }; out.push(g); }
+      }
+      g.items.push(it);
+    });
+    out.forEach(function (g) { g.items.sort(function (a, b) { return String(b.saved_at || "").localeCompare(String(a.saved_at || "")); }); });
+    return out.filter(function (g) { return g.items.length; });
+  }
+
+  function render() {
+    if (!loaded) return;
+    var feed = document.getElementById("feed");
+    var gs = groups();
+    feed.innerHTML = gs.map(function (c) {
+      var isOpen = openCats ? openCats.indexOf(c.id) !== -1 : true;
+      return '<details class="cat" data-cat="' + esc(c.id) + '"' + (isOpen ? " open" : "") + '><summary>' + ICON.chev +
+        '<div><div class="cat-title">' + esc(c.title) + '</div><div class="cat-sub">' + esc(c.subtitle || "") + "</div></div>" +
+        '<span class="count">' + c.items.length + (c.items.length === 1 ? " post" : " posts") + "</span></summary>" +
+        c.items.map(function (it) { return postHTML(it.post, it); }).join("") + "</details>";
+    }).join("");
+    var n = items.length;
+    document.getElementById("sub").textContent = n + (n === 1 ? " saved post" : " saved posts") + (gs.length ? " in " + gs.length + (gs.length === 1 ? " category" : " categories") : "");
+    document.getElementById("end").hidden = n > 0;
+    document.getElementById("chips").hidden = gs.length === 0;
+    renderChips(gs);
+  }
+
+  function renderChips(gs) {
+    gs = gs || groups();
+    var nav = document.getElementById("chips");
+    var details = Array.prototype.slice.call(document.querySelectorAll("details.cat"));
+    var allOpen = details.length > 0 && details.every(function (d) { return d.open; });
+    nav.innerHTML = '<button class="chip" type="button" data-cat="__all" aria-pressed="' + allOpen + '">All</button>' +
+      gs.map(function (c) {
+        var d = document.querySelector('details.cat[data-cat="' + c.id + '"]');
+        return '<button class="chip" type="button" data-cat="' + esc(c.id) + '" aria-pressed="' + (d && d.open) + '">' + esc(c.title) + "</button>";
+      }).join("");
+  }
+
+  function saveOpen() {
+    var open = Array.prototype.slice.call(document.querySelectorAll("details.cat[open]")).map(function (d) { return d.getAttribute("data-cat"); });
+    openCats = open;
+    if (window.tack && tack.state) tack.state.set({ openCats: open }).catch(function () {});
+  }
+
+  function applyState(s) {
+    var b = s && s.bookmarks;
+    items = b && Array.isArray(b.items) ? b.items.filter(function (it) { return it && it.post_id && it.post; }) : [];
+  }
+
+  document.addEventListener("click", function (e) {
+    var chip = e.target.closest(".chip");
+    if (chip) {
+      var id = chip.getAttribute("data-cat");
+      var details = Array.prototype.slice.call(document.querySelectorAll("details.cat"));
+      if (id === "__all") {
+        var allOpen = details.every(function (d) { return d.open; });
+        details.forEach(function (d) { d.open = !allOpen; });
+      } else {
+        details.forEach(function (d) { d.open = d.getAttribute("data-cat") === id; });
+        var t = document.querySelector('details.cat[data-cat="' + id + '"]');
+        if (t) t.scrollIntoView({ behavior: "smooth", block: "start" });
+      }
+      renderChips(); saveOpen();
+      return;
+    }
+    var more = e.target.closest(".more");
+    if (more) { var tx = more.previousElementSibling; tx.classList.remove("clamp"); more.remove(); return; }
+    var rm = e.target.closest("[data-remove]");
+    if (rm) {
+      var pid = rm.getAttribute("data-remove");
+      var it = items.filter(function (x) { return x.post_id === pid; })[0];
+      items = items.filter(function (x) { return x.post_id !== pid; });
+      render();
+      if (window.tack) {
+        if (tack.state) tack.state.set({ bookmarks: { items: items, updated_at: new Date().toISOString() } }).catch(function () {});
+        if (tack.send) tack.send("bookmark_remove", { post_id: pid, category: it ? it.category : null, author: it && it.post ? it.post.handle : "", action: "unbookmark", url: it && it.post ? it.post.url : "", at: new Date().toISOString() })
+          .then(function () { if (tack.toast) tack.toast("Removed from bookmarks."); }).catch(function () {});
+      }
+    }
+  });
+
+  document.addEventListener("toggle", function (e) {
+    if (e.target.matches && e.target.matches("details.cat")) { renderChips(); }
+  }, true);
+
+  async function init() {
+    if (/^https:\/\//.test(FEED_URL)) { var l = document.getElementById("feed-link"); l.href = FEED_URL; l.hidden = false; }
+    if (window.tack && tack.ready) {
+      try {
+        await tack.ready();
+        var s = await tack.state.get();
+        applyState(s);
+        if (s && Array.isArray(s.openCats)) openCats = s.openCats;
+        if (tack.state.subscribe) tack.state.subscribe(function (s) {
+          applyState(s);
+          render();
+        });
+      } catch (e) {}
+    }
+    loaded = true;
+    render();
+  }
+  init();
+})();
+</script>
+</body>
+</html>
