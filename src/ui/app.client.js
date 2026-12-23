@@ -499,19 +499,24 @@
 
   const hostOf = (u) => { try { return new URL(u).host.replace(/^www\./, ""); } catch { return ""; } };
 
-  const dismissButton = (t) => C.owner && t.card?.ask
+  const canDismiss = (t) => C.owner && t.card?.ask;
+  const dismissButton = (t) => canDismiss(t)
     ? `<button class="btn" type="button" data-dismiss="${esc(t.id)}" aria-label="Dismiss question for ${esc(t.title)}">Dismiss</button>` : "";
+
+  async function dismissQuestion(t, refresh) {
+    try {
+      await api(`/ui/b/${C.boardId}/t/${t.id}/dismiss`, { method: "POST", body: { ask: t.card.ask, updated_at: t.updated_at } });
+      toast("Question dismissed");
+    } catch (e) { toast(e.message); }
+    await refresh();
+  }
 
   function bindDismiss(root, tacks, refresh) {
     root.querySelectorAll("[data-dismiss]").forEach((btn) => {
       const t = tacks.find((x) => x.id === btn.dataset.dismiss);
       btn.onclick = async () => {
         btn.disabled = true;
-        try {
-          await api(`/ui/b/${C.boardId}/t/${t.id}/dismiss`, { method: "POST", body: { ask: t.card.ask, updated_at: t.updated_at } });
-          toast("Question dismissed");
-        } catch (e) { toast(e.message); }
-        await refresh();
+        await dismissQuestion(t, refresh);
       };
     });
   }
@@ -888,6 +893,9 @@
   // ---- tack page ---------------------------------------------------------------------
   async function tackPage() {
     let cur, version = null, tab = "responses", frame = null, side = C.singleTack ? "" : "";
+    const narrow = matchMedia("(max-width: 960px)");
+    const hasDetails = (t) => !["note", "link"].includes(t.kind) || cur.responses.length || t.card?.ask;
+    // Only the desktop sidebar remembers its state.
     let panelOpen = false;
     try { panelOpen = localStorage.getItem("tack:details") === "1"; } catch {}
     const load = async () => {
@@ -909,7 +917,8 @@
         <div class="who">${presenceHTML(cur.presence)}</div>
         ${C.owner ? `<button class="btn ghost icon" id="moreBtn" aria-label="More" aria-haspopup="menu" aria-expanded="false" title="More">${I.more}</button>`
           : cur.content_url ? `<a class="btn ghost icon" href="${esc(cur.content_url)}" target="_blank" rel="noopener" aria-label="Open on its own">${I.open}</a>` : ""}
-        ${C.owner ? `<button class="btn primary" id="shareBtn">Share</button>` : ""}
+        ${C.owner ? `<button class="btn primary" id="shareBtn">Share</button>`
+          : narrow.matches && hasDetails(t) ? `<button class="btn" id="detailsBtn" aria-haspopup="dialog">Details</button>` : ""}
       </header>`;
       if (full || !frame) {
         app.innerHTML = `<div class="app"><div class="main">${header}<div class="tackwrap"><div class="stage" id="stage"></div><aside class="panel" id="panel" aria-label="Details">
@@ -925,14 +934,26 @@
       }
       renderPanel();
       const mb = document.getElementById("moreBtn");
-      if (mb) mb.onclick = () => openMenu(mb, tackMenu(C.boardId, t, {
-        contentUrl: cur.content_url,
-        onChange: (res, text) => {
-          if (res.board_id !== C.boardId) { flash(text); location.href = `/b/${res.board_id}/t/${t.id}`; return; }
-          if (text) toast(text);
-          refresh();
-        },
-      }));
+      const details = document.getElementById("detailsBtn");
+      if (details) details.onclick = showDetails;
+      if (mb) mb.onclick = () => {
+        const items = tackMenu(C.boardId, t, {
+          contentUrl: cur.content_url,
+          onChange: (res, text) => {
+            if (res.board_id !== C.boardId) { flash(text); location.href = `/b/${res.board_id}/t/${t.id}`; return; }
+            if (text) toast(text);
+            refresh();
+          },
+        });
+        if (narrow.matches && hasDetails(t)) {
+          if (canDismiss(t)) items.unshift({ label: "Dismiss question", icon: I.x, run: async () => {
+            await dismissQuestion(t, refresh);
+            document.getElementById("moreBtn")?.focus();
+          } });
+          items.unshift({ label: `Show details · ${plural(cur.responses.length, "response", "responses")}`, icon: I.pulse, run: showDetails });
+        }
+        openMenu(mb, items);
+      };
       const sb = document.getElementById("shareBtn");
       if (sb) sb.onclick = () => openShare({ tackId: C.tackId });
     };
@@ -969,12 +990,30 @@
       const f = root.querySelector("#addItem");
       if (f) f.onsubmit = (e) => { e.preventDefault(); const v = f.text.value.trim(); if (v) act({ op: "add", text: v }); };
     };
+    const dialog = document.createElement("dialog");
+    dialog.className = "sheet details";
+    dialog.setAttribute("aria-label", "Details");
+    dialog.setAttribute("closedby", "any");
+    dialog.innerHTML = `${sheetHead("Details")}<div class="panelbody"></div>`;
+    dialog.querySelector("[data-close]").onclick = () => dialog.close();
+    dialog.onclose = () => {
+      dialog.remove();
+      document.getElementById(C.owner ? "moreBtn" : "detailsBtn")?.focus({ preventScroll: true });
+    };
+    function showDetails() {
+      document.body.appendChild(dialog);
+      renderDetails(dialog.querySelector(".panelbody"));
+      dialog.showModal();
+    }
     const renderPanel = () => {
       const panel = document.getElementById("panel");
       if (!panel) return;
       const t = cur.tack;
-      // Notes and links have nothing to press, so their panel only appears once something was sent.
-      panel.hidden = ["note", "link"].includes(t.kind) && !cur.responses.length && !(t.card && t.card.ask);
+      panel.hidden = narrow.matches || !hasDetails(t);
+      if (dialog.open) {
+        if (!narrow.matches || !hasDetails(t)) dialog.close();
+        else renderDetails(dialog.querySelector(".panelbody"));
+      }
       if (panel.hidden) return;
       const dismiss = panel.querySelector("#dismissAsk");
       dismiss.innerHTML = dismissButton(t);
@@ -992,7 +1031,11 @@
         renderPanel();
       };
       content.hidden = !panelOpen;
-      if (!panelOpen) return;
+      if (panelOpen) renderDetails(content);
+    };
+    function renderDetails(content) {
+      const t = cur.tack;
+      const focusedTab = document.activeElement?.dataset.tab;
       const tabs = [["responses", "Responses"], ...(t.versions ? [["versions", "Versions"]] : [])];
       let body = "";
       if (tab === "responses") {
@@ -1004,10 +1047,13 @@
       content.innerHTML = `<div class="tabs" role="tablist">${tabs.map(([k, l]) => `<button class="tab" role="tab" data-tab="${k}" aria-selected="${tab === k}">${l}</button>`).join("")}</div>
         ${t.card && t.card.ask ? `<div class="native"><b style="font-weight:500">${esc(t.card.ask)}</b></div>` : ""}
         <div style="display:flex;flex-direction:column;gap:6px">${body}</div>`;
-      panel.querySelectorAll("[data-tab]").forEach((b) => (b.onclick = () => { tab = b.dataset.tab; renderPanel(); }));
-      const rm = panel.querySelector("#remind");
+      content.querySelectorAll("[data-tab]").forEach((b) => {
+        b.onclick = () => { tab = b.dataset.tab; renderDetails(content); };
+        if (b.dataset.tab === focusedTab) b.focus({ preventScroll: true });
+      });
+      const rm = content.querySelector("#remind");
       if (rm) rm.onclick = async () => { await api(`/ui/b/${C.boardId}/remind`, { method: "POST" }); toast("Your agent will be reminded"); };
-    };
+    }
     const describe = (r) => {
       const d = r.data;
       if (d && typeof d === "object") {
@@ -1083,6 +1129,10 @@
     };
     if (!(await load())) return;
     render(true);
+    narrow.addEventListener("change", () => {
+      if (closeMenu?.btn.id === "moreBtn") closeMenu();
+      render(false);
+    });
     const debounced = debounce(refresh, 200);
     live((m) => {
       if (m.t === "gone") { app.innerHTML = `<div class="signin"><div>${I.pin}<h1>This board was deleted</h1></div></div>`; return; }
