@@ -73,12 +73,16 @@ def check(root):
     write("remove.json", [dict(id=4, type="bookmark_remove", data=vote)])
     run("bookmarks.py", "apply", "remove.json")
     assert not read("bookmarks.json")["items"]
-    for action, weight in [("dislike", -0.5), ("clear", 0), ("sent", 0.5)]:
+    for action, weight in [("dislike", -0.5), ("clear", 0), ("sent", 1.0)]:
         write("vote.json", [dict(vote, action=action)])
         run("feed.py", "feedback", "vote.json")
         assert read("taste.json")["authors"].get(post["handle"], 0) == weight
-    for key in ("authors", "categories", "keywords", "liked_posts", "disliked_posts"):
-        assert read("taste.json")[key] == liked[key]
+    sent = read("taste.json")
+    assert liked["keywords"] and sent["keywords"] == {w: 2 * v for w, v in liked["keywords"].items()}
+    assert liked["categories"][post["category"]] == dict(likes=1, dislikes=0, weight=1.05)
+    assert sent["categories"][post["category"]] == dict(likes=2, dislikes=0, weight=1.10)
+    assert sent["liked_posts"] == liked["liked_posts"] == [post["id"]]
+    assert not sent["disliked_posts"]
     run("feed.py", "published")
     assert not {p["id"] for p in selected}.intersection(p["id"] for p in build())
 

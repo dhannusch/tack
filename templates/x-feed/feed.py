@@ -398,7 +398,7 @@ def feedback(path):
         log.append(e)
 
     # Replay only the last vote per post so switching or clearing a vote
-    # also undoes capped weights. A sent link has exactly one Like's weight.
+    # also undoes capped weights.
     active = {}
     for e in log:
         active.pop(e["post_id"], None)
@@ -409,18 +409,19 @@ def feedback(path):
     for e in active.values():
         action = e["action"]
         sign = -1.0 if action == "dislike" else 1.0
+        strength = 2.0 if action == "sent" else 1.0
         a = (e.get("author") or "").lstrip("@").lower()
         if a:
-            taste["authors"][a] = round(max(-3, min(3, taste["authors"].get(a, 0) + 0.5 * sign)), 3)
+            taste["authors"][a] = round(max(-3, min(3, taste["authors"].get(a, 0) + 0.5 * sign * strength)), 3)
         cat = e.get("category")
         if cat:
             c = taste["categories"].setdefault(cat, {"likes": 0, "dislikes": 0})
-            c["likes" if sign > 0 else "dislikes"] += 1
+            c["likes" if sign > 0 else "dislikes"] += int(strength)
             c["weight"] = round(max(0.5, min(1.5, 1.0 + 0.05 * (c["likes"] - c["dislikes"]))), 3)
         for w in tokens(e.get("text") or ""):
             if w in stop:
                 continue
-            taste["keywords"][w] = round(max(-1, min(1, taste["keywords"].get(w, 0) + 0.1 * sign)), 3)
+            taste["keywords"][w] = round(max(-1, min(1, taste["keywords"].get(w, 0) + 0.1 * sign * strength)), 3)
         key = "disliked_posts" if sign < 0 else "liked_posts"
         if e.get("post_id") and e["post_id"] not in taste[key]:
             taste[key].append(e["post_id"])

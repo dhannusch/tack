@@ -1,6 +1,6 @@
 # Finite X feed
 
-**Template version 1.0.0** · [Agent setup and operating guide](AGENT.md)
+**Template version 1.0.1** · [Agent setup and operating guide](AGENT.md)
 
 Read up to 20 posts and reach the end. Your agent picks from your X home timeline and topic searches, with up to five posts per category. You get two private tacks on one board, **Your feed** and **Bookmarks**.
 
@@ -22,6 +22,6 @@ Posts under 36 hours old come first. A category with fewer than three fresh pick
 
 ## Make it yours
 
-Ask “Add a category for local cycling events” to change this feed, or “Make a separate feed about design” for another board with its own ratings and bookmarks. Ask “Create a companion bot for this feed” to send it X links you find elsewhere. Each sent post counts as one ordinary Like.
+Ask “Add a category for local cycling events” to change this feed, or “Make a separate feed about design” for another board with its own ratings and bookmarks. Ask “Create a companion bot for this feed” to send it X links you find elsewhere. Each sent post counts as a strong like, worth twice a Like tap.
 
 For updates, ask the agent to [upgrade the template](AGENT.md#upgrade) while keeping your data directory and existing tacks.
