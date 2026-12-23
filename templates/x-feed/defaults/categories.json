@@ -348,6 +348,7 @@
   ],
   "limits": {
     "per_category": 5,
+    "min_per_category": 2,
     "total": 20,
     "max_per_author": 2,
     "min_score": 1.5,

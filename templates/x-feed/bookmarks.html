@@ -30,6 +30,8 @@ __STYLE__
   var FEED_URL = __LINK__;
   var CATS = __DATA__;
   var items = [];
+  var older = 0;     // saved by the agent but beyond what a tack's state can hold
+  var legacy = null; // the single list used before template 1.1.0, until the agent replaces it
   var openCats = null;
   var loaded = false;
 
@@ -74,6 +76,7 @@ __RENDERER__
     }).join("");
     var n = items.length;
     document.getElementById("sub").textContent = n + (n === 1 ? " saved post" : " saved posts") + (gs.length ? " in " + gs.length + (gs.length === 1 ? " category" : " categories") : "");
+    if (older) document.getElementById("sub").textContent += " · " + older + " older kept by your agent";
     document.getElementById("end").hidden = n > 0;
     document.getElementById("chips").hidden = gs.length === 0;
     renderChips(gs);
@@ -98,8 +101,13 @@ __RENDERER__
   }
 
   function applyState(s) {
-    var b = s && s.bookmarks;
-    items = b && Array.isArray(b.items) ? b.items.filter(function (it) { return it && it.post_id && it.post; }) : [];
+    s = s || {};
+    legacy = s.bookmarks && Array.isArray(s.bookmarks.items) ? s.bookmarks.items : null;
+    older = Number(s.bookmarks_older) || 0;
+    var byId = {};
+    (legacy || []).concat(Object.keys(s).filter(function (k) { return k.indexOf("bm:") === 0; }).map(function (k) { return s[k]; }))
+      .forEach(function (it) { if (it && it.post_id && it.post) byId[it.post_id] = it; });
+    items = Object.keys(byId).map(function (k) { return byId[k]; });
   }
 
   document.addEventListener("click", function (e) {
@@ -127,7 +135,10 @@ __RENDERER__
       items = items.filter(function (x) { return x.post_id !== pid; });
       render();
       if (window.tack) {
-        if (tack.state) tack.state.set({ bookmarks: { items: items, updated_at: new Date().toISOString() } }).catch(function () {});
+        var patch = {};
+        patch["bm:" + pid] = null;
+        if (legacy) patch.bookmarks = { items: legacy.filter(function (x) { return x && x.post_id !== pid; }), updated_at: new Date().toISOString() };
+        if (tack.state) tack.state.set(patch).catch(function () {});
         if (tack.send) tack.send("bookmark_remove", { post_id: pid, category: it ? it.category : null, author: it && it.post ? it.post.handle : "", action: "unbookmark", url: it && it.post ? it.post.url : "", at: new Date().toISOString() })
           .then(function () { if (tack.toast) tack.toast("Removed from bookmarks."); }).catch(function () {});
       }
