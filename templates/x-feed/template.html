@@ -28,10 +28,9 @@ __STYLE__
     <p id="endnote"></p>
   </footer>
 </div>
-<script id="feed-data" type="application/json">__DATA__</script>
 <script>
 (function () {
-  var FEED = JSON.parse(document.getElementById("feed-data").textContent);
+  var FEED = { categories: [] }; // loaded from feed.json, published next to this page
   var feedback = {}; // post_id -> "like" | "dislike"
   var bookmarks = {}; // post_id -> true
   var BOOKMARKS_URL = __LINK__;
@@ -207,7 +206,21 @@ __RENDERER__
     if (e.target.matches && e.target.matches("details.cat")) { renderChips(); }
   }, true);
 
+  async function loadFeed() {
+    var res = await fetch("feed.json");
+    if (!res.ok) throw new Error("feed.json: " + res.status);
+    var data = await res.json();
+    if (!data || !Array.isArray(data.categories)) throw new Error("feed.json: unexpected format");
+    FEED = data;
+  }
+
+  function showLoadError() {
+    document.getElementById("sub").textContent = "";
+    document.getElementById("feed").innerHTML = '<div class="empty" role="alert">Couldn\'t load your posts. Reload this page to try again.</div>';
+  }
+
   async function init() {
+    var loading = loadFeed().then(function () { return true; }, function () { return false; });
     if (window.tack && tack.ready) {
       try {
         await tack.ready();
@@ -223,7 +236,7 @@ __RENDERER__
       });
     }
     if (/^https:\/\//.test(BOOKMARKS_URL)) { var l = document.getElementById("bm-link"); l.href = BOOKMARKS_URL; l.hidden = false; }
-    render();
+    if (await loading) render(); else showLoadError();
     paintRefresh();
   }
   init();

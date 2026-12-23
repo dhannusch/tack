@@ -3,7 +3,8 @@
 
 Usage:
   python3 bookmarks.py apply RESPONSES.json   # apply new feed_bookmark / bookmark_remove responses
-  python3 bookmarks.py state                  # print the state payload for the bookmarks tack
+  python3 bookmarks.py state                  # print the next patch for the bookmarks tack ({} when in sync)
+  python3 bookmarks.py synced                 # record that Tack accepted that patch
   python3 bookmarks.py feed-state             # print the bookmarks map the feed tack should have
   python3 bookmarks.py status                 # show counts
 
@@ -14,14 +15,23 @@ re-running on an overlapping list is safe.
 
 feed_bookmark   {post_id, category, category_title, action: "bookmark"|"unbookmark", at, post}
 bookmark_remove {post_id, action: "unbookmark", at}   (sent by the bookmarks tack)
+
+Each bookmark is its own state key, "bm:<post_id>", so a patch holds only additions and
+removals (null). Tack accepts up to 256,000 characters per patch and 1,000,000 per tack.
+bookmarks_synced.json remembers what this bookmarks tack already has.
 """
-import json, os, sys
+import hashlib, json, os, sys
 from datetime import datetime, timezone
 
 ROOT = os.getcwd()
 if not os.path.isfile("tacks.json"):
     raise SystemExit("Run setup.py first and change into the data directory")
 STORE = os.path.join(ROOT, "bookmarks.json")
+SYNCED = os.path.join(ROOT, "bookmarks_synced.json")
+PENDING = os.path.join(ROOT, "bookmarks_pending.json")
+MAX_PATCH = 100_000   # well under Tack's limit, and small enough for one tool call
+MAX_STATE = 900_000   # leaves room for the page's own keys
+LEGACY_MAX = 256_000  # the most the single pre-1.1.0 list could hold
 BOOKMARK_TYPES = {"feed_bookmark", "bookmark_remove"}
 
 
@@ -32,10 +42,14 @@ def load_store():
     return {"items": [], "applied": [], "updated_at": None}
 
 
+def save_json(path, value):
+    with open(path + ".tmp", "w") as f:
+        json.dump(value, f, indent=2, ensure_ascii=False)
+    os.replace(path + ".tmp", path)
+
+
 def save_store(s):
-    with open(STORE + ".tmp", "w") as f:
-        json.dump(s, f, indent=2, ensure_ascii=False)
-    os.replace(STORE + ".tmp", STORE)
+    save_json(STORE, s)
 
 
 def normalize(r):
@@ -98,14 +112,96 @@ def apply(path):
     print(f"applied {n} bookmark events; {len(store['items'])} bookmarks saved")
 
 
-def state_payload():
-    s = load_store()
-    return {"bookmarks": {"items": s["items"], "updated_at": s.get("updated_at")}}
+def encode(value):
+    return json.dumps(value, ensure_ascii=False, separators=(",", ":"))
+
+
+def js_length(text):
+    """Length as Tack counts it, where most emoji are two characters."""
+    return len(text.encode("utf-16-le", "surrogatepass")) // 2
+
+
+def digest(value):
+    return hashlib.sha256(encode(value).encode("utf-8", "surrogatepass")).hexdigest()
+
+
+def tack_id():
+    with open("tacks.json") as f:
+        return json.load(f).get("bookmarks")
+
+
+def load_synced():
+    """What the bookmarks tack holds. Empty for a new tack, so everything is sent once."""
+    if os.path.exists(SYNCED):
+        with open(SYNCED) as f:
+            s = json.load(f)
+        if s.get("tack") == tack_id():
+            return s["keys"]
+    return {}
+
+
+def next_patch():
+    """Return (patch, the synced keys once Tack accepts it, whether more patches follow)."""
+    items = load_store()["items"]
+    synced = load_synced()
+    want, used = {}, 0
+    for it in items:  # newest first
+        key = "bm:" + it["post_id"]
+        size = js_length(encode({key: it}))
+        if used + size > MAX_STATE:
+            break
+        want[key] = it
+        used += size
+    after = dict(synced)
+    patch = {}
+    # Removals first, so they make room.
+    for key in synced:
+        if key.startswith("bm:") and key not in want:
+            patch[key] = None
+            del after[key]
+    older = len(items) - len(want)
+    if older or "bookmarks_older" in synced:
+        want["bookmarks_older"] = older or None
+    # Drop the old single list once its replacement has arrived, or first if both won't fit.
+    legacy = {"bookmarks": None}
+    want = {**legacy, **want} if used + LEGACY_MAX > MAX_STATE else {**want, **legacy}
+    size = js_length(encode(patch))
+    for key, value in want.items():
+        mark = digest(value)
+        if synced.get(key) == mark:
+            continue
+        cost = js_length(encode({key: value}))
+        if patch and size + cost > MAX_PATCH:
+            return patch, after, True
+        patch[key] = value
+        after[key] = mark
+        size += cost
+    return patch, after, False
+
+
+def state():
+    patch, after, more = next_patch()
+    save_json(PENDING, {"tack": tack_id(), "keys": after})
+    print(encode(patch))
+    if patch:
+        print("After set_state succeeds, run: bookmarks.py synced" + (", then state again for the next patch" if more else ""), file=sys.stderr)
+
+
+def synced():
+    if not os.path.exists(PENDING):
+        raise SystemExit("Nothing to record. Run bookmarks.py state first")
+    os.replace(PENDING, SYNCED)
+    print("recorded; more to send" if next_patch()[0] else "recorded; bookmarks in sync")
 
 
 def feed_state_payload():
-    s = load_store()
-    return {"bookmarks": {it["post_id"]: True for it in s["items"]}}
+    """Only posts the feed can be showing, plus recent saves in case a publish is still pending."""
+    items = load_store()["items"]
+    shown = set()
+    if os.path.exists("feed.json"):
+        with open("feed.json") as f:
+            shown = {p["id"] for c in json.load(f)["categories"] for p in c["posts"]}
+    return {"bookmarks": {it["post_id"]: True for i, it in enumerate(items) if i < 100 or it["post_id"] in shown}}
 
 
 if __name__ == "__main__":
@@ -113,7 +209,9 @@ if __name__ == "__main__":
     if cmd == "apply":
         apply(sys.argv[2])
     elif cmd == "state":
-        print(json.dumps(state_payload(), ensure_ascii=False))
+        state()
+    elif cmd == "synced":
+        synced()
     elif cmd == "feed-state":
         print(json.dumps(feed_state_payload(), ensure_ascii=False))
     else:

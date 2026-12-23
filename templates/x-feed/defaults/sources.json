@@ -46,91 +46,78 @@
     },
     {
       "name": "lh_accounts",
-      "tool": "search_posts_all",
+      "tool": "search_posts_recent",
       "category": "longhorns",
       "sort_order": "recency",
       "query": "(from:TexasFootball OR from:TexasMBB OR from:InsideTexas OR from:AnwarRichardson OR from:ChipBrownOB OR from:HornSports OR from:TexasLonghorns OR from:ontexasfootball OR from:Hayesfawcett3) -is:retweet -is:reply lang:en"
     },
     {
       "name": "lh_recruit",
-      "tool": "search_posts_all",
+      "tool": "search_posts_recent",
       "category": "longhorns",
       "sort_order": "recency",
       "query": "(Longhorns OR #HookEm) (commit OR commits OR committed OR decommit OR portal OR recruit OR recruiting OR offer OR visit) -is:retweet lang:en is:verified"
     },
     {
       "name": "lh_bball",
-      "tool": "search_posts_all",
+      "tool": "search_posts_recent",
       "category": "longhorns",
       "sort_order": "recency",
-      "query": "(\"Texas basketball\" OR \"Texas Longhorns\" OR #HookEm) (basketball OR hoops) -is:retweet lang:en is:verified"
+      "query": "(\"Texas Longhorns\" OR #HookEm) (basketball OR hoops) -is:retweet lang:en is:verified"
     },
     {
       "name": "cai_tools",
-      "tool": "search_posts_all",
+      "tool": "search_posts_recent",
       "category": "consumer_ai",
       "sort_order": "relevancy",
       "query": "(\"Claude Code\" OR Codex OR \"Grok Bot\" OR \"Claude Opus 5.6\" OR \"GPT-Ada\" OR Antigravity) -is:retweet -is:reply -from:grok lang:en"
     },
     {
       "name": "ai_accounts",
-      "tool": "search_posts_all",
+      "tool": "search_posts_recent",
+      "pages": 2,
       "category": "ai_news",
       "sort_order": "recency",
-      "query": "(from:OpenAI OR from:AnthropicAI OR from:GoogleDeepMind OR from:xai OR from:sama OR from:demishassabis OR from:DarioAmodei OR from:ylecun OR from:AndrewYNg OR from:gdb OR from:GoogleAI OR from:MistralAI OR from:AIatMeta) -is:retweet lang:en"
+      "query": "(from:OpenAI OR from:AnthropicAI OR from:GoogleDeepMind OR from:xai OR from:sama OR from:demishassabis OR from:DarioAmodei OR from:ylecun OR from:AndrewYNg OR from:gdb OR from:GoogleAI OR from:MistralAI OR from:AIatMeta) -is:retweet -is:reply lang:en"
     },
     {
       "name": "ai_news",
-      "tool": "search_posts_all",
+      "tool": "search_posts_recent",
       "category": "ai_news",
       "sort_order": "relevancy",
       "query": "(AI OR OpenAI OR Anthropic OR xAI OR DeepMind) (launch OR launches OR released OR announces OR announced OR unveils) lang:en -is:retweet"
     },
     {
       "name": "ent_accounts",
-      "tool": "search_posts_all",
+      "tool": "search_posts_recent",
       "category": "entrepreneurship",
       "sort_order": "relevancy",
-      "query": "(from:paulg OR from:naval OR from:levelsio OR from:gregisenberg OR from:ycombinator OR from:thejustinwelsh OR from:andrewchen OR from:patrickc OR from:ShaanVP OR from:lennysan OR from:garrytan OR from:arvidkahl OR from:Jason) -is:retweet -is:reply lang:en"
+      "query": "(from:paulg OR from:naval OR from:levelsio OR from:gregisenberg OR from:ycombinator OR from:thejustinwelsh OR from:andrewchen OR from:patrickc OR from:ShaanVP OR from:lennysan OR from:garrytan OR from:arvidkahl OR from:Jason OR from:Codie_Sanchez OR from:shl) -is:retweet -is:reply lang:en"
     },
     {
       "name": "entrepreneurship",
-      "tool": "search_posts_all",
+      "tool": "search_posts_recent",
       "category": "entrepreneurship",
       "sort_order": "relevancy",
       "query": "(startup OR startups OR founder OR founders OR entrepreneur OR bootstrapped) lang:en -is:retweet"
     },
     {
       "name": "cai_accounts",
-      "tool": "search_posts_all",
+      "tool": "search_posts_recent",
       "category": "consumer_ai",
       "sort_order": "relevancy",
       "query": "(from:claudeai OR from:ClaudeDevs OR from:OpenAIDevs OR from:bot OR from:bcherny OR from:sama OR from:steipete OR from:simonw OR from:cursor_ai OR from:theo OR from:karpathy OR from:OpenAI OR from:AnthropicAI OR from:xai) -is:retweet -is:reply lang:en"
     },
     {
-      "name": "ent_accounts3",
-      "tool": "search_posts_all",
-      "category": "entrepreneurship",
-      "sort_order": "relevancy",
-      "query": "(from:paulg OR from:naval OR from:levelsio OR from:gregisenberg OR from:ycombinator OR from:thejustinwelsh OR from:andrewchen OR from:patrickc OR from:ShaanVP OR from:lennysan OR from:garrytan OR from:arvidkahl OR from:Jason OR from:Codie_Sanchez OR from:shl) -is:retweet -is:reply lang:en"
-    },
-    {
       "name": "ent_topic",
-      "tool": "search_posts_all",
+      "tool": "search_posts_recent",
       "category": "entrepreneurship",
       "sort_order": "relevancy",
       "query": "(startup OR startups OR founders OR entrepreneur OR bootstrapped OR \"indie hacker\") (revenue OR customers OR launched OR raised OR lessons OR learned) -is:retweet -is:reply lang:en"
     },
     {
-      "name": "ai_labs",
-      "tool": "search_posts_all",
-      "category": "ai_news",
-      "sort_order": "relevancy",
-      "query": "(from:OpenAI OR from:AnthropicAI OR from:GoogleDeepMind OR from:xai OR from:sama OR from:gdb OR from:MistralAI OR from:GoogleAI OR from:AIatMeta OR from:demishassabis OR from:DarioAmodei) -is:retweet -is:reply lang:en"
-    },
-    {
       "name": "lh_bball2",
-      "tool": "search_posts_all",
+      "tool": "search_posts_recent",
       "category": "longhorns",
       "sort_order": "relevancy",
       "query": "(from:TexasMBB OR from:TexasWBB OR \"Texas basketball\" OR \"Longhorns basketball\") -is:retweet lang:en"

@@ -5,11 +5,12 @@ Usage:
   python3 feed.py build [--now ISO]      # raw/*.json -> feed.json (+ candidates.json)
   python3 feed.py feedback FILE.json     # apply like/dislike/sent-in feedback to taste.json
 
-  python3 feed.py published              # mark verified feed IDs seen
+  python3 feed.py published              # mark verified feed IDs seen and pages as published
+  python3 feed.py limits [total=N] [per_category=N]   # show or change how many posts a feed holds
 
 feedback FILE.json: [{"post_id": "...", "category": "...", "author": "handle", "action": "like"|"dislike"|"sent"}]
 """
-import json, math, re, sys, glob, os, html
+import hashlib, json, math, re, sys, glob, os, html
 from datetime import datetime, timezone
 
 ROOT = os.getcwd()
@@ -23,9 +24,12 @@ def load(name, default=None):
     with open(p) as f:
         return json.load(f)
 
-def save(name, obj):
+def save(name, obj, compact=False):
     with open(name + ".tmp", "w") as f:
-        json.dump(obj, f, indent=2, ensure_ascii=False)
+        if compact:
+            json.dump(obj, f, separators=(",", ":"), ensure_ascii=False)
+        else:
+            json.dump(obj, f, indent=2, ensure_ascii=False)
     os.replace(name + ".tmp", name)
 
 def full_text(p):
@@ -39,6 +43,8 @@ def parse_time(s):
     return datetime.fromisoformat(s.replace("Z", "+00:00"))
 
 URL_RE = re.compile(r"https://t\.co/\w+")
+# Any link, including ones without a scheme and ones cut off by the 500-character snippet.
+LINK_RE = re.compile(r"https?://\S*|(?<![\w.])(?:www\.|pic\.(?:twitter|x)\.com/|t\.co/)\S+|\bhttps?\b", re.I)
 
 def clean_display(text, p):
     """Drop trailing t.co media/quote links; keep other links as their expanded URL."""
@@ -149,7 +155,7 @@ def any_has(low, keys):
     return any(has(low, k) for k in keys)
 
 def tokens(t):
-    return set(w for w in re.findall(r"[a-z0-9']+", t.lower()) if len(w) > 3)
+    return set(w for w in re.findall(r"[a-z0-9']+", LINK_RE.sub(" ", t).lower()) if len(w) > 3)
 
 def jaccard(a, b):
     if not a or not b:
@@ -157,7 +163,7 @@ def jaccard(a, b):
     return len(a & b) / len(a | b)
 
 def score_category(cat, p, text, author, taste, age_h, kind, from_home):
-    low = (text + " @" + author).lower()
+    low = (LINK_RE.sub(" ", text) + " @" + author).lower()
     if not any_has(low, cat["require_any"]):
         return None, []
     if any_has(low, cat.get("exclude_any", [])):
@@ -180,14 +186,27 @@ def score_category(cat, p, text, author, taste, age_h, kind, from_home):
     auth = 1.5 if author.lower() in cat["boost_authors"] else 0.0
     home = 0.6 if from_home else 0.0
     tw = taste.get("authors", {}).get(author.lower(), 0.0)
-    kw_t = sum(taste.get("keywords", {}).get(w, 0.0) for w in tokens(text))
+    words = {w: taste["keywords"][w] for w in tokens(text) if taste.get("keywords", {}).get(w)}
+    kw_t = sum(words.values())
     kw_t = max(-2.0, min(2.0, kw_t))
     cat_w = taste.get("categories", {}).get(cat["id"], {}).get("weight", 1.0)
     type_w = taste.get("post_types", {}).get(kind, 0.0)
     s = (1.0 * eng_s + 2.0 * rec + 0.8 * fit + auth + home + tw + kw_t + type_w) * cat_w
     parts = {"engagement": round(eng_s, 2), "recency": round(rec, 2), "fit": round(fit, 2), "known_author": auth,
              "from_home": home, "taste_author": tw, "taste_keywords": round(kw_t, 2), "category_weight": cat_w}
-    return s, {"hits": hits, "parts": parts}
+    liked = sorted((w for w in words if words[w] > 0), key=lambda w: (-words[w], w)) if kw_t > 0 else []
+    return s, {"hits": hits, "parts": parts, "liked_words": liked}
+
+def rated_text(author, info):
+    """Which of the owner's ratings lifted this post, or None."""
+    bits = []
+    if info["parts"]["taste_author"] > 0:
+        bits.append(f"@{author}")
+    if info["parts"]["category_weight"] > 1:
+        bits.append("this topic")
+    if info["liked_words"]:
+        bits.append("words like " + " or ".join(f"“{w}”" for w in info["liked_words"][:2]))
+    return "your ratings favor " + " and ".join(filter(None, [", ".join(bits[:-1]), bits[-1]])) if bits else None
 
 def why_text(cat, p, author, info, kind, from_home, reposted_by):
     m = p.get("public_metrics") or {}
@@ -200,6 +219,9 @@ def why_text(cat, p, author, info, kind, from_home, reposted_by):
         bits.append(f"from @{author}")
     if info["hits"]:
         bits.append("mentions " + ", ".join(info["hits"][:3]))
+    rated = rated_text(author, info)
+    if rated:
+        bits.append(rated)
     likes = m.get("like_count", 0)
     if likes >= 50:
         bits.append(f"{likes:,} likes")
@@ -209,7 +231,69 @@ def why_text(cat, p, author, info, kind, from_home, reposted_by):
         bits.append("reply with substance")
     if reposted_by and reposted_by.lower() != author.lower():
         bits.append("reposted by @" + reposted_by)
-    return "; ".join(bits).capitalize() + "."
+    text = "; ".join(bits)
+    return text[:1].upper() + text[1:] + "."
+
+def select(kept, categories, lim, dropped):
+    """Fill the feed by score, holding back a few slots for every category that has posts.
+
+    A category gets up to min_per_category posts before higher scores elsewhere can use the
+    whole total. Slots it can't use go back to the best remaining posts.
+    """
+    total = lim["total"]
+    reserve = min(lim.get("min_per_category", 2), lim["per_category"], max(1, total // max(1, len(categories))))
+
+    def fill(rows, limit, reserved, picked, thin, count_drops):
+        blocked = {i for g in picked.values() for r in g for i in (r["id"], r["qid"]) if i}
+        counts = {}
+        for g in picked.values():
+            for r in g:
+                key = (r["cat"]["id"], r["author"].lower())
+                counts[key] = counts.get(key, 0) + 1
+        for r in rows:
+            size = sum(map(len, picked.values()))
+            if size >= limit:
+                break
+            cid = r["cat"]["id"]
+            group = picked[cid]
+            if r["id"] in {x["id"] for x in group}:
+                continue
+            if r["fallback"] and cid not in thin:
+                if len(group) >= lim["min_fresh_per_category"]:
+                    continue
+                thin.add(cid)
+            if len(group) >= lim["per_category"] or r["score"] < lim["min_score"]:
+                continue
+            key = (cid, r["author"].lower())
+            if counts.get(key, 0) >= lim["max_per_author"]:
+                continue
+            owed = sum(max(0, n - len(picked[c])) for c, n in reserved.items())
+            if len(group) >= reserved.get(cid, 0) and size + owed >= limit:
+                continue
+            if r["id"] in blocked or r["qid"] in blocked:
+                if count_drops:
+                    dropped["dup_quote"] = dropped.get("dup_quote", 0) + 1
+                continue
+            group.append(r)
+            blocked.add(r["id"])
+            if r["qid"]:
+                blocked.add(r["qid"])
+            counts[key] = counts.get(key, 0) + 1
+
+    # How much of its reserve each category could use on its own.
+    reserved = {}
+    for cat in categories:
+        alone = {cat["id"]: []}
+        fill([r for r in kept if r["cat"]["id"] == cat["id"]], reserve, {}, alone, set(), False)
+        reserved[cat["id"]] = len(alone[cat["id"]])
+    picked = {cat["id"]: [] for cat in categories}
+    thin = set()
+    fill(kept, total, reserved, picked, thin, True)
+    fill(kept, total, {}, picked, thin, False)
+    order = {r["id"]: i for i, r in enumerate(kept)}
+    for group in picked.values():
+        group.sort(key=lambda r: order[r["id"]])
+    return picked
 
 def build(now=None):
     now = now or datetime.now(timezone.utc)
@@ -244,6 +328,7 @@ def build(now=None):
 
     disliked = set(taste.get("disliked_posts", []))
     rows = []
+    low_likes = {c["id"]: 0 for c in cats["categories"]}
     dropped = {"seen": 0, "disliked": 0, "lang": 0, "short": 0, "spam": 0, "lowreply": 0, "dup": 0}
     for pid, (p, srcs, is_rt) in cands.items():
         u = author_of(p, users)
@@ -271,8 +356,8 @@ def build(now=None):
             dropped["lowreply"] += 1; continue
         likes = (p.get("public_metrics") or {}).get("like_count", 0)
         boosted_any = author.lower() in sum([c["boost_authors"] for c in cats["categories"]], [])
-        if likes < cats["limits"].get("min_likes", 0) and not boosted_any:
-            dropped["lowlikes"] = dropped.get("lowlikes", 0) + 1; continue
+        # A category can set its own min_likes, so small topics aren't held to the global bar.
+        floor = {c["id"]: 0 if boosted_any else c.get("min_likes", cats["limits"].get("min_likes", 0)) for c in cats["categories"]}
         if not p.get("created_at"):
             continue
         created = parse_time(p["created_at"])
@@ -281,15 +366,23 @@ def build(now=None):
             dropped["old"] = dropped.get("old", 0) + 1; continue
         from_home = any(s.startswith("home") for s in srcs)
         scored = []
+        short_of_likes = []
         for cat in cats["categories"]:
             s, info = score_category(cat, p, text, author, taste, age_h, kind, from_home)
             if s is None:
+                continue
+            if likes < floor[cat["id"]]:
+                short_of_likes.append(cat["id"])
                 continue
             # small bonus when a saved search for this category found it
             if any(hint.get(sn) == cat["id"] for sn in srcs):
                 s += 0.4
             scored.append((s, cat, info))
         if not scored:
+            if short_of_likes:
+                dropped["lowlikes"] = dropped.get("lowlikes", 0) + 1
+                for cid in short_of_likes:
+                    low_likes[cid] += 1
             continue
         top = max(x[0] for x in scored)
         # near-ties (within 0.3) go to the more specific category, earlier in categories.json
@@ -309,33 +402,7 @@ def build(now=None):
         kept.append(r)
 
     lim = cats["limits"]
-    # Reserve author and quote slots for fresh posts across all categories first.
-    picked = {cat["id"]: [] for cat in cats["categories"]}
-    blocked = set()
-    counts = {}
-    thin = set()
-    for r in kept:
-        cid = r["cat"]["id"]
-        group = picked[cid]
-        if r["fallback"] and cid not in thin:
-            if len(group) >= lim["min_fresh_per_category"]:
-                continue
-            thin.add(cid)
-        if len(group) >= lim["per_category"] or r["score"] < lim["min_score"]:
-            continue
-        key = (cid, r["author"].lower())
-        if counts.get(key, 0) >= lim["max_per_author"]:
-            continue
-        if r["id"] in blocked or r["qid"] in blocked:
-            dropped["dup_quote"] = dropped.get("dup_quote", 0) + 1
-            continue
-        group.append(r)
-        blocked.add(r["id"])
-        if r["qid"]:
-            blocked.add(r["qid"])
-        counts[key] = counts.get(key, 0) + 1
-        if sum(map(len, picked.values())) >= lim["total"]:
-            break
+    picked = select(kept, cats["categories"], lim, dropped)
 
     feed = []
     for cat in cats["categories"]:
@@ -367,11 +434,16 @@ def build(now=None):
 
     total = sum(len(c["posts"]) for c in feed)
     out = {"generated_at": now.isoformat(), "categories": feed, "total": total}
-    save("feed.json", out)
+    save("feed.json", out, compact=True)
+    eligible = {c["id"]: sum(r["cat"]["id"] == c["id"] for r in kept) for c in feed}
+    for c in feed:
+        if not c["posts"]:
+            print(f"{c['id']}: no posts shown. {eligible[c['id']]} matched and {low_likes[c['id']]} more fell short of min_likes.", file=sys.stderr)
     save("candidates.json", {"count": len(kept), "dropped": dropped,
                              "top": [{"id": r["id"], "author": r["author"], "cat": r["cat"]["id"], "score": round(r["score"], 3),
                                       "text": full_text(r["p"])[:140].replace("\n", " ")} for r in kept[:80]]})
     print(json.dumps({"candidates": len(cands), "kept": len(kept), "dropped": dropped,
+                      "matched": eligible, "low_likes": low_likes,
                       "per_category": {c["id"]: len(c["posts"]) for c in feed}, "total": total}))
 
 def feedback(path):
@@ -430,11 +502,38 @@ def feedback(path):
     print(f"applied {len(log) - before} feedback events")
 
 
+def page_mark(output, tack):
+    """Identify a built page and the tack it belongs to."""
+    with open(output, "rb") as f:
+        return f"{load('tacks.json', {}).get(tack)}:{hashlib.sha256(f.read()).hexdigest()}"
+
+PAGES = {"index.html": "feed", "bookmarks.published.html": "bookmarks"}
+
 def published():
     seen = set(load("seen.json", {}).get("served", []))
     for category in load("feed.json")["categories"]:
         seen.update(post["id"] for post in category["posts"])
     save("seen.json", {"served": sorted(seen)})
+    save("published.json", {page: page_mark(page, tack) for page, tack in PAGES.items() if os.path.exists(page)})
+
+def limits(args):
+    """Show or change the feed size. Other settings stay as they are."""
+    cats = load("categories.json")
+    lim = cats["limits"]
+    new = {}
+    for arg in args:
+        key, _, value = arg.partition("=")
+        if key not in ("total", "per_category") or not re.fullmatch(r"[0-9]{1,3}", value) or not 1 <= int(value) <= 100:
+            raise SystemExit("Use total=N or per_category=N, with N from 1 to 100")
+        new[key] = int(value)
+    n = max(1, len(cats["categories"]))
+    if new:
+        lim.update(new)
+        if "per_category" not in new and lim["per_category"] * n < lim["total"]:
+            lim["per_category"] = math.ceil(lim["total"] / n)
+            print(f"Raised per_category to {lim['per_category']} so {n} categories can reach {lim['total']} posts")
+        save("categories.json", cats)
+    print(f"Up to {min(lim['total'], lim['per_category'] * n)} posts per feed: total={lim['total']} per_category={lim['per_category']}")
 
 if __name__ == "__main__":
     cmd = sys.argv[1] if len(sys.argv) > 1 else "build"
@@ -445,6 +544,8 @@ if __name__ == "__main__":
         build(now)
     elif cmd == "published":
         published()
+    elif cmd == "limits":
+        limits(sys.argv[2:])
     elif cmd == "feedback":
         feedback(sys.argv[2])
     else:
