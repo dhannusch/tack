@@ -351,17 +351,13 @@ select.field { appearance: none; cursor: pointer; padding-right: 34px;
   .board-icon .chip { position: absolute; top: -6px; right: -6px; box-shadow: 0 0 0 2px var(--bg); letter-spacing: normal; }
   .board-label { font-size: 12px; line-height: 15px; text-align: center; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; }
   .home-pager { justify-content: center; color: var(--mut); font-size: 13px; font-variant-numeric: tabular-nums; }
-  .home-stack { margin: 42px auto 14px; position: relative; max-width: 360px; touch-action: pan-y pinch-zoom; }
+  .home-page:has(.home-stack) { overflow-x: clip; }
+  .home-stack { height: clamp(220px, 42dvh, 400px); user-select: none; margin: 42px auto 14px; position: relative; isolation: isolate; max-width: 360px; touch-action: pan-y pinch-zoom; }
   .home-stack > * { border-radius: 24px; box-shadow: 0 0 0 1px var(--bg), 0 4px 14px rgb(0 0 0 / .06); }
-  .home-stack > div { position: absolute; inset: calc(-12px * var(--depth)) calc(12px * var(--depth)) 50%; }
-  .home-stack a { display: flex; flex-direction: column; position: relative; padding: 24px; min-height: clamp(200px, 42dvh, 400px); color: var(--board-fg); overflow-wrap: anywhere; }
+  .home-stack a { display: flex; flex-direction: column; position: absolute; inset: 0; padding: 24px; transform-origin: center top; will-change: transform; color: var(--board-fg); overflow-wrap: anywhere; }
   .home-stack a > span:first-child { font: 500 60px/1.2 var(--font); letter-spacing: -.06em; opacity: .6; margin-bottom: auto; }
   .home-stack .chip { position: absolute; top: 22px; right: 22px; }
-  .home-stack strong { font-size: 26px; letter-spacing: -.03em; font-weight: 600; }
-  @media (prefers-reduced-motion: no-preference) {
-    .home-stack a { animation: flip-in .22s var(--ease); }
-    @keyframes flip-in { from { transform: translateY(-10px) scale(.96); } }
-  }
+  .home-stack strong { overflow: hidden; display: -webkit-box; -webkit-line-clamp: 5; -webkit-box-orient: vertical; line-height: 1.3; font-size: 26px; letter-spacing: -.03em; font-weight: 600; }
 }
 .agent { border-radius: 16px; box-shadow: inset 0 0 0 1px var(--line); padding: 18px; display: flex; flex-direction: column; gap: 14px; }
 .facts { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 220px), 1fr)); gap: 10px; }

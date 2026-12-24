@@ -1220,40 +1220,141 @@
     const [prev, label, next] = root.lastElementChild.children;
     return (i) => {
       label.textContent = `${i + 1} / ${count}`;
-      prev.onclick = () => go((i + count - 1) % count);
-      next.onclick = () => go((i + 1) % count);
+      prev.onclick = () => go((i + count - 1) % count, -1);
+      next.onclick = () => go((i + 1) % count, 1);
     };
   }
 
   function homeStack(root, boards, position) {
     root.innerHTML = '<div class="home-stack"></div>';
     const deck = root.firstElementChild;
+    const reduced = matchMedia("(prefers-reduced-motion: reduce)");
+    const count = boards.length;
     let index = Math.max(0, boards.findIndex((b) => b.id === position.front));
-    const show = (i) => {
-      index = i;
-      const b = boards[i];
-      position.front = b.id;
-      deck.innerHTML = [2, 1].filter((n) => n < boards.length).map((n) =>
-        `<div style="background:${boardTint(boards[(i + n) % boards.length])};--depth:${n}"></div>`).join("") +
-        `<a href="/b/${b.id}" style="background:${boardTint(b)}">
-          <span aria-hidden="true">${initials(b)}</span>${boardBadge(b)}
-          <strong>${esc(b.title)}</strong>${plural(b.tack_count, "tack", "tacks")}</a>`;
-      update(i);
+    let direction = 1, drag, moved;
+    const layers = Math.min(count, 3);
+    const card = (offset) => {
+      const b = boards[(index + direction * offset + count) % count];
+      const link = document.createElement("a");
+      link.href = "/b/" + b.id;
+      link.draggable = false;
+      link.inert = offset !== 0;
+      if (offset === layers) link.style.opacity = 0;
+      link.style.background = boardTint(b);
+      link.innerHTML = `<span aria-hidden="true">${initials(b)}</span>${boardBadge(b)}
+        <strong>${esc(b.title)}</strong>${plural(b.tack_count, "tack", "tacks")}`;
+      deck.prepend(link);
+      return link;
     };
-    const update = boards.length > 1 ? homePager(root, boards.length, show) : () => {};
-    show(index);
-    if (boards.length === 1) return;
-    let start;
-    deck.ontouchstart = (e) => { start = e.touches.length === 1 ? e.touches[0] : null; };
-    deck.ontouchend = (e) => {
-      if (!start) return;
-      const dx = e.changedTouches[0].clientX - start.clientX;
-      const dy = e.changedTouches[0].clientY - start.clientY;
-      if (Math.abs(dx) > Math.max(40, Math.abs(dy))) {
-        e.preventDefault();
-        show((index + boards.length + (dx < 0 ? 1 : -1)) % boards.length);
+    // One extra card waits behind the two visible edges, including across wraparound.
+    const cards = [card(0)];
+    const fill = () => {
+      while (cards.length <= layers) cards.push(card(cards.length));
+    };
+    position.front = boards[index].id;
+    if (count === 1) return;
+    const update = homePager(root, count, (_, step) => flip(step, 0));
+    update(index);
+
+    const pose = (x) => {
+      const tilt = Math.max(-1, Math.min(1, x / 360));
+      return `translate3d(${x}px, ${-12 * Math.abs(tilt)}px, 0) rotate(${9 * tilt}deg)`;
+    };
+    const arrange = (x, transition = "") => {
+      const progress = Math.min(1, Math.abs(x) / 300);
+      cards.forEach((link, i) => {
+        const depth = Math.min(layers - 1, i - progress);
+        link.style.transition = transition;
+        link.style.transform = i ? `translateY(${-12 * depth}px) scale(${1 - .067 * depth})` : pose(x);
+        link.style.opacity = i === layers ? progress : 1;
+      });
+    };
+    const prepare = (step) => {
+      if (direction === step || count === 2) return;
+      direction = step;
+      // New cards are prepended, so fade the old edges below the replacement deck.
+      for (const link of cards.splice(1)) {
+        if (reduced.matches) link.remove();
+        else {
+          link.style.zIndex = "-1";
+          link.animate([{ opacity: 0 }], 110).onfinish = () => link.remove();
+        }
+      }
+      fill();
+    };
+    const settle = () => arrange(0, "transform 340ms cubic-bezier(.2,.85,.3,1.13), opacity 240ms");
+    function flip(step, x) {
+      drag = null;
+      prepare(step);
+      arrange(x);
+      const outgoing = cards.shift();
+      outgoing.inert = true;
+      index = (index + step + count) % count;
+      cards[0].inert = false;
+      fill();
+      position.front = boards[index].id;
+      update(index);
+      if (reduced.matches) {
+        outgoing.remove();
+        arrange(0);
+        return;
+      }
+      const end = -step * Math.max(Math.abs(x), innerWidth / 2 + 260);
+      const duration = Math.max(150, 320 * (1 - Math.abs(x / end)));
+      outgoing.animate([{ transform: pose(x) }, { transform: pose(end) }], {
+        duration, easing: "cubic-bezier(.25,.55,.5,1)", fill: "forwards",
+      }).onfinish = () => outgoing.remove();
+      settle();
+    }
+    fill();
+    arrange(0);
+    deck.onpointerdown = (e) => {
+      if (!e.isPrimary || e.button !== 0) return;
+      moved = false;
+      drag = { direction, id: e.pointerId, x: e.clientX, y: e.clientY, last: e.clientX, time: e.timeStamp, speed: 0 };
+    };
+    deck.onpointermove = (e) => {
+      if (drag?.id !== e.pointerId) return;
+      let dx = e.clientX - drag.x;
+      if (!moved) {
+        const dy = e.clientY - drag.y;
+        if (Math.max(Math.abs(dx), Math.abs(dy)) < 6) return;
+        moved = true;
+        if (Math.abs(dy) > Math.abs(dx)) { drag = null; return; }
+        // Catch a returning card where it is, without snapping it to the center.
+        const offset = new DOMMatrixReadOnly(getComputedStyle(cards[0]).transform).m41;
+        drag.x -= offset;
+        dx += offset;
+        deck.setPointerCapture(e.pointerId);
+      }
+      const dt = e.timeStamp - drag.time;
+      if (dt > 0) drag.speed = (e.clientX - drag.last) / dt;
+      drag.last = e.clientX;
+      drag.time = e.timeStamp;
+      if (!reduced.matches) {
+        if (dx) prepare(dx < 0 ? 1 : -1);
+        arrange(dx);
       }
     };
+    // A native fling after a quick horizontal swipe can swallow the next tap.
+    deck.addEventListener("touchmove", (e) => {
+      if (drag && moved && e.cancelable && e.touches.length === 1) e.preventDefault();
+    }, { passive: false });
+    deck.onpointerup = deck.onpointercancel = (e) => {
+      if (drag?.id !== e.pointerId) return;
+      const { x, time, speed, direction: original } = drag;
+      drag = null;
+      if (!moved) return;
+      const dx = e.clientX - x;
+      const flick = e.timeStamp - time < 80 && speed * Math.sign(dx) > .55;
+      if (e.type === "pointerup" && Math.abs(dx) >= (flick ? 18 : 72)) {
+        flip(dx < 0 ? 1 : -1, dx);
+      } else {
+        prepare(original);
+        settle();
+      }
+    };
+    deck.onclick = (e) => { if (moved && e.detail) e.preventDefault(); };
   }
 
   async function homePage() {
