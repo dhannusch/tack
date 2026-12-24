@@ -1272,10 +1272,13 @@
     const prepare = (step) => {
       if (direction === step || count === 2) return;
       direction = step;
-      // Crossfade the exposed edges when the gesture changes direction.
+      // New cards are prepended, so fade the old edges below the replacement deck.
       for (const link of cards.splice(1)) {
         if (reduced.matches) link.remove();
-        else link.animate([{ opacity: 0 }], 110).onfinish = () => link.remove();
+        else {
+          link.style.zIndex = "-1";
+          link.animate([{ opacity: 0 }], 110).onfinish = () => link.remove();
+        }
       }
       fill();
     };

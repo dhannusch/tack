@@ -352,7 +352,7 @@ select.field { appearance: none; cursor: pointer; padding-right: 34px;
   .board-label { font-size: 12px; line-height: 15px; text-align: center; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; }
   .home-pager { justify-content: center; color: var(--mut); font-size: 13px; font-variant-numeric: tabular-nums; }
   .home-page:has(.home-stack) { overflow-x: clip; }
-  .home-stack { height: clamp(220px, 42dvh, 400px); user-select: none; margin: 42px auto 14px; position: relative; max-width: 360px; touch-action: pan-y pinch-zoom; }
+  .home-stack { height: clamp(220px, 42dvh, 400px); user-select: none; margin: 42px auto 14px; position: relative; isolation: isolate; max-width: 360px; touch-action: pan-y pinch-zoom; }
   .home-stack > * { border-radius: 24px; box-shadow: 0 0 0 1px var(--bg), 0 4px 14px rgb(0 0 0 / .06); }
   .home-stack a { display: flex; flex-direction: column; position: absolute; inset: 0; padding: 24px; transform-origin: center top; will-change: transform; color: var(--board-fg); overflow-wrap: anywhere; }
   .home-stack a > span:first-child { font: 500 60px/1.2 var(--font); letter-spacing: -.06em; opacity: .6; margin-bottom: auto; }
