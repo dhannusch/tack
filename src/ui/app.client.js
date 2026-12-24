@@ -1143,15 +1143,19 @@
   }
 
   // ---- home ------------------------------------------------------------------------------
-  const boardTints = ["#d6e1d5", "#d3dfe9", "#e6dfd2", "#ead7ce", "#dfd6cd", "#ded9e7", "#cfe1df"];
+  const boardTints = ["sage", "blue", "sand", "clay", "taupe", "lavender", "teal"];
   function boardTint(b) {
     let hash = 0;
     for (const ch of b.id) hash = (31 * hash + ch.charCodeAt(0)) >>> 0;
-    return boardTints[hash % boardTints.length];
+    return `var(--board-${boardTints[hash % boardTints.length]})`;
   }
   const boardBadge = (b) => b.needs_you ? `<span class="chip inv">${b.needs_you}<span class="sr"> need you</span></span>` : "";
   const boardMark = (b) => `<span class="board-mark" style="background:${boardTint(b)}" aria-hidden="true"></span>`;
-  const initials = (b) => esc(b.title.trim().split(/\s+/).slice(0, 2).map((w) => Array.from(w)[0]).join("").toUpperCase());
+  function initials(b) {
+    const [first, second = ""] = b.title.trim().split(/\s+/, 2);
+    const suffix = /^\d{2}$/.test(second) ? second : Array.from(second)[0];
+    return esc([Array.from(first)[0], suffix].join("").toUpperCase());
+  }
 
   function needsSheet(boards, refresh) {
     const { scrim, close } = openSheet();

@@ -3,11 +3,15 @@
 
 // Dark tokens apply when the person picks Dark, or picks nothing and the system is dark.
 const DARK = `--bg: #0d0d0d; --side: #111111; --surf: #161616; --stage: #111111; --fg: #ededed; --mut: #a3a3a3; --line: #262626;
+  --board-sage: #29332c; --board-blue: #28313b; --board-sand: #363329; --board-clay: #392e2a;
+  --board-taupe: #342f2b; --board-lavender: #312e39; --board-teal: #253534; --board-fg: var(--fg);
   --soft: #1f1f1f; --sig: #5aa2ff; --sigsoft: #15253d; --ok: #3fb27f; --bad: #ef6a5f; --dim: rgb(0 0 0 / .6); color-scheme: dark;`;
 
 export const APP_CSS = /* css */ `
 :root {
   --bg: #ffffff; --side: #f9f9f9; --surf: #ffffff; --stage: #f6f6f6; --fg: #0d0d0d; --mut: #5c5c5c; --line: #e6e6e6;
+  --board-sage: #d6e1d5; --board-blue: #d3dfe9; --board-sand: #e6dfd2; --board-clay: #ead7ce;
+  --board-taupe: #dfd6cd; --board-lavender: #ded9e7; --board-teal: #cfe1df; --board-fg: #343635;
   --soft: #f3f3f3; --sig: #1a5fd6; --sigsoft: #e7effd; --ok: #1e8a5a; --bad: #c0392b; --dim: rgb(0 0 0 / .32);
   --font: "Geist", ui-sans-serif, -apple-system, "Segoe UI", Roboto, sans-serif; --mono: "Geist Mono", ui-monospace, Menlo, monospace;
   --ease: cubic-bezier(.23, 1, .32, 1);
@@ -343,14 +347,14 @@ select.field { appearance: none; cursor: pointer; padding-right: 34px;
   .home-pages { display: flex; overflow-x: auto; scroll-snap-type: x mandatory; scrollbar-width: none; }
   .home-pages > div { flex: 0 0 100%; scroll-snap-align: start; scroll-snap-stop: always; display: grid; grid-template-columns: repeat(var(--columns), minmax(0, 1fr)); grid-auto-rows: 110px; }
   .home-pages a { display: flex; flex-direction: column; align-items: center; gap: 6px; padding: 10px 3px 0; outline-offset: -2px; }
-  .board-icon { position: relative; display: grid; place-items: center; width: 60px; height: 60px; border-radius: 17px; font-size: 22px; font-weight: 500; letter-spacing: -.04em; color: #343635; box-shadow: inset 0 0 0 1px rgb(0 0 0 / .045); }
+  .board-icon { position: relative; display: grid; place-items: center; width: 60px; height: 60px; border-radius: 17px; font-size: 22px; font-weight: 500; letter-spacing: -.04em; color: var(--board-fg); box-shadow: inset 0 0 0 1px rgb(0 0 0 / .045); }
   .board-icon .chip { position: absolute; top: -6px; right: -6px; box-shadow: 0 0 0 2px var(--bg); letter-spacing: normal; }
   .board-label { font-size: 12px; line-height: 15px; text-align: center; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; }
   .home-pager { justify-content: center; color: var(--mut); font-size: 13px; font-variant-numeric: tabular-nums; }
   .home-stack { margin: 42px auto 14px; position: relative; max-width: 360px; touch-action: pan-y pinch-zoom; }
   .home-stack > * { border-radius: 24px; box-shadow: 0 0 0 1px var(--bg), 0 4px 14px rgb(0 0 0 / .06); }
   .home-stack > div { position: absolute; inset: calc(-12px * var(--depth)) calc(12px * var(--depth)) 50%; }
-  .home-stack a { display: flex; flex-direction: column; position: relative; padding: 24px; min-height: clamp(200px, 42dvh, 400px); color: #343635; overflow-wrap: anywhere; }
+  .home-stack a { display: flex; flex-direction: column; position: relative; padding: 24px; min-height: clamp(200px, 42dvh, 400px); color: var(--board-fg); overflow-wrap: anywhere; }
   .home-stack a > span:first-child { font: 500 60px/1.2 var(--font); letter-spacing: -.06em; opacity: .6; margin-bottom: auto; }
   .home-stack .chip { position: absolute; top: 22px; right: 22px; }
   .home-stack strong { font-size: 26px; letter-spacing: -.03em; font-weight: 600; }
