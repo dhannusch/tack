@@ -503,20 +503,20 @@
   const dismissButton = (t) => canDismiss(t)
     ? `<button class="btn" type="button" data-dismiss="${esc(t.id)}" aria-label="Dismiss question for ${esc(t.title)}">Dismiss</button>` : "";
 
-  async function dismissQuestion(t, refresh) {
+  async function dismissQuestion(t, refresh, boardId = C.boardId) {
     try {
-      await api(`/ui/b/${C.boardId}/t/${t.id}/dismiss`, { method: "POST", body: { ask: t.card.ask, updated_at: t.updated_at } });
+      await api(`/ui/b/${boardId}/t/${t.id}/dismiss`, { method: "POST", body: { ask: t.card.ask, updated_at: t.updated_at } });
       toast("Question dismissed");
     } catch (e) { toast(e.message); }
     await refresh();
   }
 
-  function bindDismiss(root, tacks, refresh) {
+  function bindDismiss(root, tacks, refresh, boardId) {
     root.querySelectorAll("[data-dismiss]").forEach((btn) => {
       const t = tacks.find((x) => x.id === btn.dataset.dismiss);
       btn.onclick = async () => {
         btn.disabled = true;
-        await dismissQuestion(t, refresh);
+        await dismissQuestion(t, refresh, boardId);
       };
     });
   }
@@ -1143,10 +1143,137 @@
   }
 
   // ---- home ------------------------------------------------------------------------------
+  const boardTints = ["sage", "blue", "sand", "clay", "taupe", "lavender", "teal"];
+  function boardTint(b) {
+    let hash = 0;
+    for (const ch of b.id) hash = (31 * hash + ch.charCodeAt(0)) >>> 0;
+    return `var(--board-${boardTints[hash % boardTints.length]})`;
+  }
+  const boardBadge = (b) => b.needs_you ? `<span class="chip inv">${b.needs_you}<span class="sr"> need you</span></span>` : "";
+  const boardMark = (b) => `<span class="board-mark" style="background:${boardTint(b)}" aria-hidden="true"></span>`;
+  function initials(b) {
+    const [first, second = ""] = b.title.trim().split(/\s+/, 2);
+    const suffix = /^\d{2}$/.test(second) ? second : Array.from(second)[0];
+    return esc([Array.from(first)[0], suffix].join("").toUpperCase());
+  }
+
+  function needsSheet(boards, refresh) {
+    const { scrim, close } = openSheet();
+    scrim.innerHTML = `<div class="sheet needs-sheet" role="dialog" aria-label="Needs you">
+      ${sheetHead("Needs you")}
+      ${boards.map((b) => `<section><a href="/b/${b.id}">${boardMark(b)}${esc(b.title)}${I.next}</a>
+        <div class="questions">Loading…</div></section>`).join("")}</div>`;
+    scrim.querySelector("[data-close]").focus();
+    scrim.querySelectorAll(".questions").forEach((group, i) => {
+      const board = boards[i];
+      const load = async () => {
+        try {
+          const snap = await api(`/ui/b/${board.id}`);
+          const asks = snap.tacks.filter((t) => t.card?.ask);
+          if (!asks.length) {
+            group.parentElement.remove();
+            if (!scrim.querySelector("section")) close();
+            return;
+          }
+          group.innerHTML = asks.map((t) => `<div><a href="/b/${board.id}/t/${t.id}">${esc(t.title)}
+            <span class="mut">${esc(t.card.ask)}</span></a>${dismissButton(t)}</div>`).join("");
+          bindDismiss(group, asks, () => Promise.all([load(), refresh()]), board.id);
+        } catch {
+          group.textContent = "Open the board to see its questions.";
+        }
+      };
+      load();
+    });
+  }
+
+  // Snap whole grids into place. Reserve room for the page controls only when needed.
+  function homeTiles(root, boards, position) {
+    const columns = Math.max(3, Math.floor(root.clientWidth / 84));
+    const height = innerHeight - root.getBoundingClientRect().top - scrollY - 20;
+    const rowHeight = 110; // Matches .home-pages grid-auto-rows.
+    const pagerHeight = Math.ceil(boards.length / columns) * rowHeight > height ? 44 : 0;
+    const rows = Math.max(1, Math.floor((height - pagerHeight) / rowHeight));
+    const size = columns * rows;
+    const count = Math.ceil(boards.length / size);
+    const page = Math.min(Math.floor(position.tile / size), count - 1);
+    const tile = (b) => `<a href="/b/${b.id}" title="${esc(b.title)}">
+      <span class="board-icon" style="background:${boardTint(b)}"><span aria-hidden="true">${initials(b)}</span>${boardBadge(b)}</span>
+      <span class="board-label">${esc(b.title)}</span></a>`;
+    root.innerHTML = `<div class="home-pages" style="--columns:${columns}">${Array.from({ length: count }, (_, i) =>
+      `<div>${boards.slice(i * size, (i + 1) * size).map(tile).join("")}</div>`).join("")}</div>`;
+    if (count === 1) return;
+    const track = root.firstElementChild;
+    track.scrollLeft = page * track.clientWidth;
+    const update = homePager(root, count, (i) => { track.scrollLeft = i * track.clientWidth; });
+    track.onscroll = () => {
+      const i = Math.max(0, Math.min(count - 1, Math.round(track.scrollLeft / track.clientWidth)));
+      position.tile = i * size;
+      update(i);
+    };
+    update(page);
+  }
+
+  function homePager(root, count, go) {
+    root.insertAdjacentHTML("beforeend", `<div class="home-pager">
+      <button class="btn icon ghost" aria-label="Previous">${I.back}</button><span aria-live="polite"></span>
+      <button class="btn icon ghost" aria-label="Next">${I.next}</button></div>`);
+    const [prev, label, next] = root.lastElementChild.children;
+    return (i) => {
+      label.textContent = `${i + 1} / ${count}`;
+      prev.onclick = () => go((i + count - 1) % count);
+      next.onclick = () => go((i + 1) % count);
+    };
+  }
+
+  function homeStack(root, boards, position) {
+    root.innerHTML = '<div class="home-stack"></div>';
+    const deck = root.firstElementChild;
+    let index = Math.max(0, boards.findIndex((b) => b.id === position.front));
+    const show = (i) => {
+      index = i;
+      const b = boards[i];
+      position.front = b.id;
+      deck.innerHTML = [2, 1].filter((n) => n < boards.length).map((n) =>
+        `<div style="background:${boardTint(boards[(i + n) % boards.length])};--depth:${n}"></div>`).join("") +
+        `<a href="/b/${b.id}" style="background:${boardTint(b)}">
+          <span aria-hidden="true">${initials(b)}</span>${boardBadge(b)}
+          <strong>${esc(b.title)}</strong>${plural(b.tack_count, "tack", "tacks")}</a>`;
+      update(i);
+    };
+    const update = boards.length > 1 ? homePager(root, boards.length, show) : () => {};
+    show(index);
+    if (boards.length === 1) return;
+    let start;
+    deck.ontouchstart = (e) => { start = e.touches.length === 1 ? e.touches[0] : null; };
+    deck.ontouchend = (e) => {
+      if (!start) return;
+      const dx = e.changedTouches[0].clientX - start.clientX;
+      const dy = e.changedTouches[0].clientY - start.clientY;
+      if (Math.abs(dx) > Math.max(40, Math.abs(dy))) {
+        e.preventDefault();
+        show((index + boards.length + (dx < 0 ? 1 : -1)) % boards.length);
+      }
+    };
+  }
+
   async function homePage() {
+    const phone = matchMedia("(max-width: 960px)");
+    const views = ["Home", "List", "Stack", "Cards"];
+    let view = "Home", data;
+    const position = { tile: 0, front: null };
+    try {
+      const saved = localStorage.getItem("tack:homeView");
+      if (views.includes(saved)) view = saved;
+    } catch {}
     const render = async () => {
-      let data;
-      try { data = await api("/ui/home"); } catch (e) { toast(e.message); return; }
+      let next;
+      try { next = await api("/ui/home"); } catch (e) { toast(e.message); return; }
+      if (phone.matches && view !== "Cards" && JSON.stringify(next) === JSON.stringify(data)) return;
+      data = next;
+      paint();
+    };
+    const paint = () => {
+      if (!data) return;
       const needs = data.boards.filter((b) => b.needs_you > 0);
       const expiring = data.boards.filter((b) => b.expires_at).sort((a, b) => a.expires_at - b.expires_at);
       const cover = (b) => {
@@ -1154,22 +1281,50 @@
         if (!items.length) return `<div class="cover" aria-hidden="true"><div class="tile" style="grid-column:span 3;grid-row:span 2;display:grid;place-items:center">Empty</div></div>`;
         return `<div class="cover" aria-hidden="true">${items.map((it, i) => `<div class="tile${i % 3 === 0 ? " ink" : ""}"${i === 0 && items.length < 5 ? ' style="grid-row:span 2"' : ""}>${esc(it.title)}</div>`).join("")}</div>`;
       };
+      const total = needs.reduce((n, b) => n + b.needs_you, 0);
+      const cards = () => `<div class="boards">${data.boards.map((b) => `<a class="bcard" href="/b/${b.id}">${cover(b)}<div><div style="display:flex;justify-content:space-between;gap:8px;align-items:center"><span style="font-weight:500;font-size:15px">${phone.matches ? boardMark(b) : ""}${esc(b.title)}</span>${b.needs_you ? boardBadge(b) : b.working ? `<span class="dots" title="${esc(b.working)}"><i></i><i></i><i></i></span>` : ""}</div><div class="mut" style="font-size:12.5px">${b.working ? esc(b.working) : `${plural(b.tack_count, "tack", "tacks")}${b.shared ? " · shared" : ""} · ${ago(b.updated_at)}`}</div></div></a>`).join("")}</div>`;
       app.innerHTML = `<div class="main">
         <header class="top"><a class="crumb brand" href="/" style="color:var(--fg);font-size:15px">${I.pin}<b>tack</b></a>
           <a class="btn" href="/settings">Settings</a><button class="btn primary" id="newBoard">${I.plus}New board</button></header>
-        <div class="page">
+        <div class="page home-page">
           ${keyBanner(data.waiting)}
-          ${needs.length ? `<section class="sec" aria-label="Needs you"><h2>Needs you <span>${needs.reduce((a, b) => a + b.needs_you, 0)}</span></h2>
+          ${!phone.matches && total ? `<section class="sec" aria-label="Needs you"><h2>Needs you <span>${total}</span></h2>
             <div class="grid" style="grid-template-columns:repeat(auto-fit,minmax(min(100%,320px),1fr))">${needs.map((b) => `<a class="need" href="/b/${b.id}"><span class="chip inv">${b.needs_you}</span><div style="flex:1;min-width:0"><div style="font-weight:500">${esc(b.title)}</div><div class="mut" style="font-size:12.5px">${plural(b.needs_you, "tack needs", "tacks need")} you</div></div></a>`).join("")}</div></section>` : ""}
-          <section class="sec" aria-label="Boards">${data.boards.length ? `<h2>Boards <span>${data.boards.length}</span></h2>` : ""}
-            ${data.boards.length ? `<div class="boards">${data.boards.map((b) => `<a class="bcard" href="/b/${b.id}">${cover(b)}<div><div style="display:flex;justify-content:space-between;gap:8px;align-items:center"><span style="font-weight:500;font-size:15px">${esc(b.title)}</span>${b.needs_you ? `<span class="chip inv">${b.needs_you}</span>` : b.working ? `<span class="dots" title="${esc(b.working)}"><i></i><i></i><i></i></span>` : ""}</div><div class="mut" style="font-size:12.5px">${b.working ? esc(b.working) : `${plural(b.tack_count, "tack", "tacks")}${b.shared ? " · shared" : ""} · ${ago(b.updated_at)}`}</div></div></a>`).join("")}</div>`
+          <section class="sec" aria-label="Boards">${data.boards.length ? `<div class="home-head"><h2>Boards <span>${data.boards.length}</span></h2>
+            ${phone.matches && total ? `<button class="btn" id="homeNeeds" aria-haspopup="dialog">Needs you <span class="chip inv">${total}</span>${I.next}</button>` : ""}</div>
+            ${phone.matches ? `<div class="seg home-views" role="group" aria-label="Board view">${views.map((v) => `<button>${v}</button>`).join("")}</div>` : ""}
+            <div id="homeBoards"></div>`
               : `<div class="empty">${I.pin}<h2>Your boards will show up here</h2><p>Ask your agent to make you something, like “compare these three laptops on Tack” or “tack a packing list for my trip”.</p></div>`}
           </section>
           ${expiring.length ? `<section class="sec" aria-label="Expiring soon"><h2>Expiring soon</h2>${expiring.map((b) => `<div class="row" style="background:none;padding:10px 0;border-radius:0;box-shadow:inset 0 -1px 0 var(--line)"><a href="/b/${b.id}">${esc(b.title)}</a><span class="mut">${until(b.expires_at)}</span></div>`).join("")}</section>` : ""}
         </div></div>`;
       document.getElementById("newBoard").onclick = () => boardSheet(null);
       bindKeyButtons(app, data.waiting, render);
+      const trigger = document.getElementById("homeNeeds");
+      if (trigger) trigger.onclick = () => needsSheet(needs, render);
+      const root = document.getElementById("homeBoards");
+      if (!root) return;
+      const buttons = app.querySelectorAll(".home-views button");
+      const select = () => {
+        buttons.forEach((btn) => btn.setAttribute("aria-pressed", String(btn.textContent === view)));
+        if (!phone.matches || view === "Cards") root.innerHTML = cards();
+        else if (view === "List") root.innerHTML = data.boards.map((b) =>
+          `<a class="board-line" href="/b/${b.id}">${boardMark(b)}<span class="line-title">${esc(b.title)}</span>${boardBadge(b)}${I.next}</a>`).join("");
+        else if (view === "Stack") homeStack(root, data.boards, position);
+        else homeTiles(root, data.boards, position);
+      };
+      buttons.forEach((btn) => btn.onclick = () => {
+        view = btn.textContent;
+        try { localStorage.setItem("tack:homeView", view); } catch {}
+        select();
+      });
+      select();
     };
+    phone.addEventListener("change", paint);
+    window.addEventListener("resize", debounce(() => {
+      const root = document.getElementById("homeBoards");
+      if (root && phone.matches && view === "Home") homeTiles(root, data.boards, position);
+    }, 120));
     await render();
     setInterval(() => { if (!document.hidden) render(); }, 20000);
   }
