@@ -321,6 +321,44 @@ select.field { appearance: none; cursor: pointer; padding-right: 34px;
 .cover { aspect-ratio: 16 / 10; border-radius: 10px; background: var(--soft); padding: 10px; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); grid-template-rows: repeat(2, minmax(0, 1fr)); gap: 6px; }
 .tile { border-radius: 7px; background: var(--bg); box-shadow: inset 0 0 0 1px var(--line); padding: 7px; font-size: 10.5px; line-height: 1.2; color: var(--mut); overflow: hidden; }
 .tile.ink { background: var(--fg); color: var(--bg); box-shadow: none; font-weight: 600; }
+.board-mark { display: inline-block; width: 13px; height: 13px; flex: none; border-radius: 4px; box-shadow: inset 0 0 0 1px rgb(0 0 0 / .06); }
+.bcard .board-mark { margin-right: 8px; vertical-align: -1px; }
+.needs-sheet { overscroll-behavior: contain; gap: 8px; }
+.needs-sheet section > a, .questions > div, .board-line, .home-head, .home-pager { display: flex; align-items: center; gap: 10px; }
+.needs-sheet section > a { font-weight: 600; padding: 8px 0; overflow-wrap: anywhere; }
+.questions > div, .board-line { box-shadow: inset 0 -1px var(--line); overflow-wrap: anywhere; }
+.questions a, .line-title { flex: 1; min-width: 0; }
+.questions a { padding: 6px 0; font-weight: 500; }
+.questions .mut { display: block; font-size: 12px; font-weight: 400; }
+.questions .btn { background: transparent; color: var(--mut); padding: 0 4px; }
+.home-head { justify-content: space-between; }
+@media (max-width: 960px) {
+  .home-page { padding: 14px 16px max(12px, env(safe-area-inset-bottom)); gap: 20px; }
+  .home-head h2 { font-size: 21px; letter-spacing: -.03em; }
+  .home-head h2 span { font-size: 14px; }
+  #homeNeeds { border-radius: 24px; height: 40px; padding: 0 10px 0 14px; gap: 8px; }
+  .home-views { grid-template-columns: repeat(4, 1fr); margin: 12px 0; }
+  .board-line { min-height: 50px; padding: 8px 4px; font-weight: 500; }
+  .board-line .ico, #homeNeeds .ico { color: var(--mut); }
+  .home-pages { display: flex; overflow-x: auto; scroll-snap-type: x mandatory; scrollbar-width: none; }
+  .home-pages > div { flex: 0 0 100%; scroll-snap-align: start; scroll-snap-stop: always; display: grid; grid-template-columns: repeat(var(--columns), minmax(0, 1fr)); grid-auto-rows: 110px; }
+  .home-pages a { display: flex; flex-direction: column; align-items: center; gap: 6px; padding: 10px 3px 0; outline-offset: -2px; }
+  .board-icon { position: relative; display: grid; place-items: center; width: 60px; height: 60px; border-radius: 17px; font-size: 22px; font-weight: 500; letter-spacing: -.04em; color: #343635; box-shadow: inset 0 0 0 1px rgb(0 0 0 / .045); }
+  .board-icon .chip { position: absolute; top: -6px; right: -6px; box-shadow: 0 0 0 2px var(--bg); letter-spacing: normal; }
+  .board-label { font-size: 12px; line-height: 15px; text-align: center; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; }
+  .home-pager { justify-content: center; color: var(--mut); font-size: 13px; font-variant-numeric: tabular-nums; }
+  .home-stack { margin: 42px auto 14px; position: relative; max-width: 360px; touch-action: pan-y pinch-zoom; }
+  .home-stack > * { border-radius: 24px; box-shadow: 0 0 0 1px var(--bg), 0 4px 14px rgb(0 0 0 / .06); }
+  .home-stack > div { position: absolute; inset: calc(-12px * var(--depth)) calc(12px * var(--depth)) 50%; }
+  .home-stack a { display: flex; flex-direction: column; position: relative; padding: 24px; min-height: clamp(200px, 42dvh, 400px); color: #343635; overflow-wrap: anywhere; }
+  .home-stack a > span:first-child { font: 500 60px/1.2 var(--font); letter-spacing: -.06em; opacity: .6; margin-bottom: auto; }
+  .home-stack .chip { position: absolute; top: 22px; right: 22px; }
+  .home-stack strong { font-size: 26px; letter-spacing: -.03em; font-weight: 600; }
+  @media (prefers-reduced-motion: no-preference) {
+    .home-stack a { animation: flip-in .22s var(--ease); }
+    @keyframes flip-in { from { transform: translateY(-10px) scale(.96); } }
+  }
+}
 .agent { border-radius: 16px; box-shadow: inset 0 0 0 1px var(--line); padding: 18px; display: flex; flex-direction: column; gap: 14px; }
 .facts { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 220px), 1fr)); gap: 10px; }
 .fact { border-radius: 12px; background: var(--soft); padding: 12px 14px; display: flex; flex-direction: column; gap: 4px; }
